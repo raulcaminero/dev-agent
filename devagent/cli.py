@@ -85,6 +85,26 @@ def graph(
 
 
 @app.command()
+def graphify(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto para generar el grafo completo"),
+):
+    """Ejecuta Graphify completo (Tree-sitter AST) y genera graph.json y graph.html interactivo."""
+    target_path = Path(project_root).resolve()
+    cg = CodeGraph(target_path)
+    console.print(f"[cyan]Iniciando Graphify sobre {target_path.name}...[/cyan]")
+    success = cg.run_graphify_extract(generate_html=True)
+    if success:
+        html_path = target_path / "graphify-out" / "graph.html"
+        json_path = target_path / "graphify-out" / "graph.json"
+        console.print("[bold green]✔ Graphify completado exitosamente.[/bold green]")
+        console.print(f"  • Datos del grafo: [bold]{json_path}[/bold]")
+        console.print(f"  • Visualización interactiva en navegador: [bold]{html_path}[/bold]")
+    else:
+        console.print("[bold red]Error al ejecutar Graphify.[/bold red] Verifica que `graphifyy` esté instalado en tu entorno.")
+
+
+
+@app.command()
 def skills(
     project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto"),
 ):
