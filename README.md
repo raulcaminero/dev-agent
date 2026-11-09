@@ -1,0 +1,92 @@
+# 🤖 Project Dev Agent
+
+Agente autónomo de desarrollo de software para convertir tickets (Jira, texto libre o issues) en Pull Requests listos para revisión humana. Diseñado para optimizar costes de tokens, ejecutar análisis de código por grafos (CodeGraph AST), implementar revisiones paralelas imparciales (Código, UI/UX, QA real) y aprender mediante un sistema modular de *skills*.
+
+---
+
+## 🌟 Características Principales
+
+1. **Economía de Tokens y Model Tiering**:
+   - **Tier 1 (Alto Razonamiento)**: `gemini-1.5-pro`, `claude-3-5-sonnet` o `gpt-4o` para planificación y desarrollo de lógica compleja.
+   - **Tier 2 (Económico y Veloz)**: `gemini-1.5-flash`, `claude-3-5-haiku` o `gpt-4o-mini` para triage de tickets, extracción de grafo y revisiones.
+
+2. **CodeGraph (Graphify Engine en Python)**:
+   - Indexa el repositorio mediante análisis AST y resolución de dependencias/imports.
+   - Extrae el subgrafo específico de archivos y símbolos necesarios para la tarea, ahorrando hasta un 80% de tokens de contexto.
+
+3. **Tríada de Revisores Imparciales en Paralelo (`asyncio.gather`)**:
+   - Los revisores **no ven las justificaciones del coder**, evaluando únicamente el requerimiento original, criterios de aceptación y el `git diff`.
+   - **Code Reviewer**: Seguridad, Clean Code, patrones SOLID y ausencia de bugs.
+   - **UI/UX Reviewer**: Componentes JSX/TSX, diseño responsive, clases Tailwind CSS y accesibilidad (a11y).
+   - **QA Runner**: Ejecución real en terminal de `npm test`, `npm run lint`, `npm run build` o `pytest`.
+
+4. **Bucle de Corrección con Reintentos y Fallback PR**:
+   - Si algún revisor detecta fallos, el agente consolida las observaciones y vuelve a desarrollar.
+   - **Éxito**: Genera una rama y un Pull Request listo para aprobación humana.
+   - **Bloqueo (límite de iteraciones alcanzado)**: Abre un **Draft PR** documentando con exactitud la problemática encontrada, los errores de compilación/tests pendientes y las decisiones que requieren aprobación humana.
+
+5. **Sistema Extensible de Skills y Convenciones (`.skills/`)**:
+   - Biblioteca de skills integradas (`clean_code`, `nextjs_app_router`, `tailwind_patterns`, `test_driven_dev`).
+   - Soporte para skills personalizadas por proyecto en formato Markdown con frontmatter YAML.
+
+---
+
+## 🚀 Instalación Rápida
+
+```bash
+# 1. Clonar y acceder
+cd c:\Users\raulc\Documents\Repositories\dev-agent
+
+# 2. Crear y activar entorno virtual
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 3. Instalar dependencias en modo editable
+pip install -e .
+
+# 4. Configurar variables de entorno
+cp .env.example .env
+```
+
+Configura tus claves en `.env`:
+```ini
+GEMINI_API_KEY=tu_api_key_aqui
+# Opcional: ANTHROPIC_API_KEY, OPENAI_API_KEY, JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN
+```
+
+---
+
+## 🛠️ Comandos de la CLI (`devagent`)
+
+### 1. Ejecutar el ciclo de desarrollo sobre un requerimiento
+```bash
+# Con descripción en texto:
+devagent run "Añadir un botón flotante de WhatsApp con diseño responsive en la esquina inferior derecha" --project "../portafolio"
+
+# O pasando una clave de Jira:
+devagent run "PORT-104" --project "../portafolio" --max-iterations 3
+```
+
+### 2. Inspeccionar el Grafo de Código de cualquier proyecto
+```bash
+devagent graph --project "../portafolio"
+```
+
+### 3. Listar Skills disponibles
+```bash
+devagent skills
+```
+
+### 4. Inicializar configuración en un repositorio nuevo
+```bash
+devagent init --project "../otro-proyecto"
+```
+Crea automáticamente `.devagent.yaml` y la carpeta `.skills/`.
+
+---
+
+## 🧪 Ejecutar Tests del Agente
+
+```bash
+pytest
+```

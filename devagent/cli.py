@@ -1,0 +1,136 @@
+import sys
+import asyncio
+from pathlib import Path
+from typing import Optional, List
+import typer
+from rich.console import Console
+from rich.table import Table
+from dotenv import load_dotenv
+
+# Ensure UTF-8 output on Windows consoles
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8")
+
+# Load local environment variables from .env
+load_dotenv()
+
+from devagent.config import DevAgentConfig
+from devagent.core.loop_engine import LoopEngine
+from devagent.core.codegraph import CodeGraph
+from devagent.skills.loader import SkillManager
+from devagent.integrations.jira_client import TicketResolver
+
+app = typer.Typer(
+    name="devagent",
+    help="Autonomous Project Dev Agent: Ticket-to-PR with CodeGraph, Tiered LLMs, Parallel Reviews & Skills.",
+    add_completion=False,
+)
+
+console = Console()
+
+
+@app.command()
+def run(
+    ticket: str = typer.Argument(..., help="Texto del feature o clave de Jira (ej: 'PROJ-101' o 'Crear componente X')"),
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto destino sobre el que trabajar"),
+    max_iterations: int = typer.Option(3, "--max-iterations", "-i", help="Máximo de ciclos de desarrollo-revisión"),
+    skills: Optional[List[str]] = typer.Option(None, "--skill", "-s", help="Skills específicas a activar"),
+):
+    """Ejecuta el ciclo autónomo de desarrollo sobre un requerimiento."""
+    target_path = Path(project_root).resolve()
+    if not target_path.exists():
+        console.print(f"[bold red]Error:[/bold red] La ruta especificada no existe: {target_path}")
+        raise typer.Exit(code=1)
+
+    # Load project configuration
+    config = DevAgentConfig.load(root_dir=target_path)
+    config.loop.max_iterations = max_iterations
+    if skills:
+        config.active_skills = skills
+
+    ticket_data = TicketResolver.resolve(ticket)
+
+    engine = LoopEngine(config=config, project_root=target_path)
+    success = asyncio.run(engine.execute(ticket_data.to_full_text(), ticket_id=ticket_data.key))
+
+    if success:
+        console.print("[bold green]✔ Tarea completada y aprobada con éxito.[/bold green]")
+    else:
+        console.print("[bold yellow]⚠ Tarea finalizada con problemas no resueltos (PR en borrador generado).[/bold yellow]")
+
+
+@app.command()
+def graph(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto para indexar"),
+):
+    """Indexa el proyecto usando CodeGraph (AST & Dependencias) y muestra el resumen."""
+    target_path = Path(project_root).resolve()
+    cg = CodeGraph(target_path)
+    with console.status("[green]Indexando símbolos y relaciones..."):
+        cg.scan_and_index()
+
+    table = Table(title=f"CodeGraph de {target_path.name}")
+    table.add_column("Archivo", style="cyan")
+    table.add_column("Lenguaje", style="magenta")
+    table.add_column("Símbolos Exportados", style="green")
+
+    for fpath, meta in sorted(cg.files_meta.items())[:30]:
+        sym_names = ", ".join([s.name for s in meta.exports]) or "[dim]ninguno[/dim]"
+        table.add_row(fpath, meta.language, sym_names)
+
+    console.print(table)
+    console.print(f"[dim]Total archivos indexados: {len(cg.files_meta)} | Nodos en grafo: {cg.graph.number_of_nodes()} | Aristas: {cg.graph.number_of_edges()}[/dim]")
+
+
+@app.command()
+def skills(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto"),
+):
+    """Lista las skills disponibles en la biblioteca y en el proyecto."""
+    target_path = Path(project_root).resolve()
+    mgr = SkillManager(target_path)
+    all_skills = mgr.list_skills()
+
+    table = Table(title="Skills Disponibles para el Dev Agent")
+    table.add_column("Nombre", style="bold cyan")
+    table.add_column("Categoría", style="magenta")
+    table.add_column("Descripción", style="white")
+    table.add_column("Ubicación", style="dim")
+
+    for s in all_skills:
+        table.add_row(s.name, s.category, s.description, s.file_path)
+
+    console.print(table)
+
+
+@app.command()
+def init(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto donde inicializar la configuración"),
+):
+    """Inicializa .devagent.yaml y la carpeta de skills en un repositorio."""
+    target_path = Path(project_root).resolve()
+    config_file = target_path / ".devagent.yaml"
+    skills_dir = target_path / ".skills"
+
+    if config_file.exists():
+        console.print("[yellow]Aviso: .devagent.yaml ya existe en este proyecto.[/yellow]")
+    else:
+        cfg = DevAgentConfig(project_name=target_path.name, project_root=".")
+        cfg.save(config_file)
+        console.print(f"[green]✔ Creado archivo de configuración:[/green] {config_file}")
+
+    skills_dir.mkdir(parents=True, exist_ok=True)
+    sample_skill = skills_dir / "project_conventions.md"
+    if not sample_skill.exists():
+        sample_skill.write_text(
+            "---\nname: project_conventions\ndescription: Reglas y estilo propios de este proyecto\ncategory: general\n---\n"
+            "- Añade aquí tus estándares de nombrado, arquitectura y librerías preferidas.\n",
+            encoding="utf-8",
+        )
+        console.print(f"[green]✔ Creada carpeta de skills:[/green] {skills_dir}")
+
+
+if __name__ == "__main__":
+    app()

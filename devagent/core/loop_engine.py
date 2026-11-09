@@ -1,0 +1,185 @@
+from __future__ import annotations
+import asyncio
+from pathlib import Path
+from typing import Optional, List
+from rich.console import Console
+from rich.table import Table
+
+from devagent.config import DevAgentConfig
+from devagent.core.llm_router import LLMRouter
+from devagent.core.codegraph import CodeGraph
+from devagent.core.git_manager import GitManager
+from devagent.skills.loader import SkillManager
+from devagent.agents.planner import PlannerAgent
+from devagent.agents.developer import DeveloperAgent
+from devagent.agents.reviewers.code_reviewer import CodeReviewer
+from devagent.agents.reviewers.ui_reviewer import UIReviewer
+from devagent.agents.reviewers.qa_runner import QARunner
+from devagent.agents.reviewers import ReviewResult
+
+console = Console()
+
+
+class LoopEngine:
+    """
+    Main Orchestrator for the autonomous Project Dev Agent.
+    Implements:
+    - CodeGraph repository analysis
+    - Planner & Developer agents (Tier 1)
+    - Parallel Triad of Unbiased Reviewers (Code, UI/UX, QA Runner)
+    - Iterative feedback correction loop
+    - Automated PR generation with blocked fallback
+    """
+
+    def __init__(self, config: Optional[DevAgentConfig] = None, project_root: Optional[str | Path] = None):
+        self.root_dir = Path(project_root or (config.project_root if config else ".")).resolve()
+        self.config = config or DevAgentConfig.load(root_dir=self.root_dir)
+        self.router = LLMRouter(self.config)
+        self.graph = CodeGraph(self.root_dir)
+        self.skills_mgr = SkillManager(self.root_dir, custom_skills_dir=self.config.skills_dir)
+        self.git = GitManager(
+            self.root_dir,
+            target_branch=self.config.pr.target_branch,
+            branch_prefix=self.config.pr.branch_prefix,
+        )
+
+        # Agent instantiation
+        self.planner = PlannerAgent(self.router, self.graph)
+        self.developer = DeveloperAgent(self.router, self.root_dir)
+        self.code_reviewer = CodeReviewer(self.router)
+        self.ui_reviewer = UIReviewer(self.router)
+        self.qa_runner = QARunner(self.root_dir, custom_test_cmd=self.config.loop.test_command)
+
+    async def execute(self, ticket_text: str, ticket_id: Optional[str] = None) -> bool:
+        """Run the end-to-end development loop."""
+        console.rule("[bold cyan]🤖 Iniciando Project Dev Agent[/bold cyan]")
+        console.print(f"[bold]Requerimiento:[/bold] {ticket_text}\n")
+
+        # 1. Index codebase with CodeGraph (AST & Token optimization)
+        with console.status("[bold green]Indexando el repositorio con CodeGraph (AST & Dependencias)..."):
+            self.graph.scan_and_index()
+        console.print(f"[green]✔ Repositorio indexado:[/green] {len(self.graph.files_meta)} archivos en el grafo.")
+
+        # 2. Prepare active skills prompt
+        skills_prompt = self.skills_mgr.format_skills_prompt(self.config.active_skills)
+        if self.config.active_skills:
+            console.print(f"[dim]Skills activas:[/dim] {', '.join(self.config.active_skills)}")
+
+        # 3. Plan development with Tier 1 Reasoning Agent
+        with console.status("[bold yellow]Planificando solución y criterios de aceptación (Tier 1 LLM)..."):
+            plan = await self.planner.create_plan(ticket_text, active_skills_prompt=skills_prompt)
+
+        console.print(f"\n[bold green]📋 Plan de Implementación:[/bold green] {plan.task_summary}")
+        for step in plan.step_by_step_plan:
+            console.print(f"  • {step}")
+        console.print(f"[dim]Archivos a tocar:[/dim] {', '.join(plan.files_to_touch) or 'Auto-detectados'}\n")
+
+        # 4. Create git branch
+        slug = ticket_id or plan.task_summary[:25]
+        self.git.create_and_checkout_branch(slug)
+
+        # 5. Iterative Actor-Critic Development Loop
+        max_iter = self.config.loop.max_iterations
+        feedback = None
+        passed = False
+        iteration = 0
+        last_reviews: List[ReviewResult] = []
+        unresolved_issues: List[str] = []
+
+        while iteration < max_iter and not passed:
+            iteration += 1
+            console.rule(f"[bold blue]🔄 Iteración {iteration} / {max_iter}[/bold blue]")
+
+            # A. Developer Agent implements changes
+            with console.status(f"[bold green]Developer Agent escribiendo código (Iteración {iteration})..."):
+                dev_res = await self.developer.develop(
+                    ticket_text=ticket_text,
+                    plan=plan,
+                    feedback=feedback,
+                    active_skills_prompt=skills_prompt,
+                )
+
+            console.print(f"[dim]Explicación del Coder:[/dim] {dev_res.explanation}")
+
+            # B. Get current Git diff
+            current_diff = self.git.get_diff()
+
+            # C. Parallel Triad of Unbiased Reviewers
+            console.print("\n[bold]⚖️ Ejecutando Tríada de Revisores Imparciales en Paralelo...[/bold]")
+            with console.status("[bold yellow]Evaluando Código, UI/UX y Tests..."):
+                reviews: List[ReviewResult] = await asyncio.gather(
+                    self.code_reviewer.review(
+                        ticket_text=ticket_text,
+                        git_diff=current_diff,
+                        acceptance_criteria=plan.acceptance_criteria,
+                        skills_prompt=skills_prompt,
+                    ),
+                    self.ui_reviewer.review(
+                        ticket_text=ticket_text,
+                        git_diff=current_diff,
+                        acceptance_criteria=plan.acceptance_criteria,
+                        skills_prompt=skills_prompt,
+                    ),
+                    self.qa_runner.run_tests() if self.config.loop.run_qa_tests else self._dummy_qa(),
+                )
+
+            last_reviews = reviews
+
+            # D. Render review table
+            table = Table(title=f"Resultados de la Revisión (Iteración {iteration})")
+            table.add_column("Revisor", style="cyan")
+            table.add_column("Estado", justify="center")
+            table.add_column("Score", justify="right")
+            table.add_column("Resumen")
+
+            all_passed = True
+            current_feedback_items = []
+
+            for rev in reviews:
+                status_str = "[bold green]APROBADO[/bold green]" if rev.passed else "[bold red]RECHAZADO[/bold red]"
+                table.add_row(rev.reviewer_name.upper(), status_str, f"{rev.score}/10", rev.summary)
+                if not rev.passed:
+                    all_passed = False
+                    for iss in rev.issues:
+                        current_feedback_items.append(f"[{rev.reviewer_name.upper()}]: {iss}")
+
+            console.print(table)
+
+            if all_passed:
+                passed = True
+                console.print(f"\n[bold green]🎉 ¡Todos los revisores han aprobado los cambios en la iteración {iteration}![/bold green]\n")
+                break
+            else:
+                unresolved_issues = current_feedback_items
+                feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
+                    [f"- {item}" for item in current_feedback_items]
+                )
+                console.print(f"[yellow]⚠️ Fallos detectados. Devolviendo feedback al Developer Agent...[/yellow]\n")
+
+        # 6. Commit changes to branch
+        commit_msg = f"feat: {plan.task_summary}" if passed else f"wip: {plan.task_summary} (unresolved)"
+        self.git.commit_all(commit_msg)
+
+        # 7. Generate Pull Request
+        pr_summary = self.git.generate_pr_content(
+            ticket_text=ticket_text,
+            iterations=iteration,
+            passed=passed,
+            review_results=last_reviews,
+            unresolved_issues=unresolved_issues,
+        )
+        self.git.publish_pr(pr_summary)
+
+        # 8. Print LLM Telemetry
+        console.rule("[bold cyan]📊 Telemetría y Consumo[/bold cyan]")
+        self.router.print_usage_summary()
+
+        return passed
+
+    async def _dummy_qa(self) -> ReviewResult:
+        return ReviewResult(
+            reviewer_name="qa_testing",
+            passed=True,
+            score=10,
+            summary="QA omitido por configuración.",
+        )
