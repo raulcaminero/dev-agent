@@ -40,3 +40,23 @@ def test_codegraph_indexing(tmp_path: Path):
     summary = cg.get_compact_summary()
     assert "Button" in summary
     assert "calculate_tax" in summary
+
+
+def test_codegraph_native_fallback(tmp_path: Path):
+    py_file = tmp_path / "models.py"
+    py_file.write_text(
+        "import os\n"
+        "class UserModel:\n"
+        "    pass\n"
+        "def get_user():\n"
+        "    return UserModel()\n"
+    )
+
+    cg = CodeGraph(tmp_path)
+    cg.scan_and_index(prefer_graphify=False)
+
+    assert "models.py" in cg.files_meta
+    meta = cg.files_meta["models.py"]
+    export_names = [s.name for s in meta.exports]
+    assert "UserModel" in export_names
+    assert "get_user" in export_names
