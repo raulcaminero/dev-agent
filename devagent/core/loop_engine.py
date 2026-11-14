@@ -45,7 +45,7 @@ class LoopEngine:
 
         # Agent instantiation
         self.planner = PlannerAgent(self.router, self.graph)
-        self.developer = DeveloperAgent(self.router, self.root_dir)
+        self.developer = DeveloperAgent(self.router, self.root_dir, graph=self.graph)
         self.code_reviewer = CodeReviewer(self.router)
         self.ui_reviewer = UIReviewer(self.router)
         self.qa_runner = QARunner(self.root_dir, custom_test_cmd=self.config.loop.test_command)
@@ -81,6 +81,7 @@ class LoopEngine:
         # 5. Iterative Actor-Critic Development Loop
         max_iter = self.config.loop.max_iterations
         feedback = None
+        previous_diff = None
         passed = False
         iteration = 0
         last_reviews: List[ReviewResult] = []
@@ -96,10 +97,14 @@ class LoopEngine:
                     ticket_text=ticket_text,
                     plan=plan,
                     feedback=feedback,
+                    previous_diff=previous_diff,
                     active_skills_prompt=skills_prompt,
                 )
 
             console.print(f"[dim]Explicación del Coder:[/dim] {dev_res.explanation}")
+            if dev_res.syntax_errors:
+                for syn_err in dev_res.syntax_errors:
+                    console.print(f"[yellow]⚠️ Sintaxis pre-flight:[/yellow] {syn_err}")
 
             # B. Get current Git diff
             current_diff = self.git.get_diff()
@@ -151,6 +156,7 @@ class LoopEngine:
                 break
             else:
                 unresolved_issues = current_feedback_items
+                previous_diff = current_diff
                 feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
                     [f"- {item}" for item in current_feedback_items]
                 )

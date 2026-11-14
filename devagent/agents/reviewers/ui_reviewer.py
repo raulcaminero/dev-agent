@@ -72,6 +72,7 @@ class UIReviewer:
             tier=ModelTier.TIER2_FAST,
             role="ui_reviewer",
             temperature=0.1,
+            response_format={"type": "json_object"},
         )
 
         raw = response.content.strip()

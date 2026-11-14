@@ -63,6 +63,7 @@ class PlannerAgent:
             tier=ModelTier.TIER1_REASONING,
             role="planner",
             temperature=0.1,
+            response_format={"type": "json_object"},
         )
 
         content = response.content.strip()
