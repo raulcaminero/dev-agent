@@ -12,29 +12,92 @@ class QARunner:
     Runs real test suites, linters, and build commands directly against the workspace.
     """
 
-    def __init__(self, project_root: str | Path, custom_test_cmd: Optional[str] = None):
+    def __init__(
+        self,
+        project_root: str | Path,
+        custom_test_cmd: Optional[str] = None,
+        custom_build_cmd: Optional[str] = None,
+        custom_lint_cmd: Optional[str] = None,
+        language: Optional[str] = None,
+    ):
         self.project_root = Path(project_root).resolve()
         self.custom_test_cmd = custom_test_cmd
+        self.custom_build_cmd = custom_build_cmd
+        self.custom_lint_cmd = custom_lint_cmd
+        self.language = language.lower() if language else None
 
     def _detect_commands(self) -> List[str]:
-        if self.custom_test_cmd:
-            return [self.custom_test_cmd]
-
         cmds = []
-        pkg_json = self.project_root / "package.json"
-        pyproject = self.project_root / "pyproject.toml"
+        if self.custom_lint_cmd:
+            cmds.append(self.custom_lint_cmd)
+        if self.custom_build_cmd:
+            cmds.append(self.custom_build_cmd)
+        if self.custom_test_cmd:
+            cmds.append(self.custom_test_cmd)
+            return cmds
 
-        if pkg_json.exists():
-            # Check package.json scripts
-            content = pkg_json.read_text(encoding="utf-8")
-            if '"lint"' in content:
-                cmds.append("npm run lint")
-            if '"test"' in content:
-                cmds.append("npm test -- --watchAll=false --passWithNoTests")
-            if '"build"' in content:
-                cmds.append("npm run build")
-        elif pyproject.exists() or (self.project_root / "pytest.ini").exists():
+        # 1. Go
+        if self.language == "go" or (self.project_root / "go.mod").exists():
+            cmds.append("go test -v ./...")
+            return cmds
+
+        # 2. Rust
+        if self.language == "rust" or (self.project_root / "Cargo.toml").exists():
+            cmds.append("cargo test")
+            return cmds
+
+        # 3. Node.js / TypeScript / JavaScript
+        pkg_json = self.project_root / "package.json"
+        if self.language in ("typescript", "javascript", "node") or pkg_json.exists():
+            if pkg_json.exists():
+                try:
+                    content = pkg_json.read_text(encoding="utf-8")
+                    if '"lint"' in content and not self.custom_lint_cmd:
+                        cmds.append("npm run lint")
+                    if '"test"' in content:
+                        cmds.append("npm test -- --watchAll=false --passWithNoTests")
+                    if '"build"' in content and not self.custom_build_cmd:
+                        cmds.append("npm run build")
+                except Exception:
+                    pass
+            if not cmds:
+                cmds.append("npm test -- --passWithNoTests")
+            return cmds
+
+        # 4. Java / Kotlin
+        if self.language in ("java", "kotlin") or (self.project_root / "pom.xml").exists() or (self.project_root / "build.gradle").exists():
+            if (self.project_root / "pom.xml").exists():
+                cmds.append("mvn test")
+            elif (self.project_root / "gradlew").exists() or (self.project_root / "gradlew.bat").exists():
+                cmds.append("./gradlew test")
+            else:
+                cmds.append("gradle test")
+            return cmds
+
+        # 5. C# / .NET
+        if self.language in ("csharp", "dotnet") or list(self.project_root.glob("*.csproj")) or list(self.project_root.glob("*.sln")):
+            cmds.append("dotnet test")
+            return cmds
+
+        # 6. PHP
+        if self.language == "php" or (self.project_root / "composer.json").exists():
+            phpunit_bin = self.project_root / "vendor" / "bin" / "phpunit"
+            if phpunit_bin.exists():
+                cmds.append(str(phpunit_bin))
+            else:
+                cmds.append("composer test")
+            return cmds
+
+        # 7. Python (default or auto-detected)
+        py_indicators = [
+            self.project_root / "pyproject.toml",
+            self.project_root / "requirements.txt",
+            self.project_root / "pytest.ini",
+            self.project_root / "setup.py",
+        ]
+        if self.language == "python" or any(p.exists() for p in py_indicators):
             cmds.append("pytest")
+            return cmds
 
         return cmds
 

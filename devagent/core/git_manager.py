@@ -56,9 +56,28 @@ class GitManager:
 
     def commit_all(self, message: str) -> None:
         """Stage all modified and untracked files and commit."""
+        status = self._run_git("status", "--porcelain")
+        if not status:
+            console.print("[dim]Sin cambios pendientes para confirmar.[/dim]")
+            return
         self._run_git("add", "-A")
         self._run_git("commit", "-m", message)
         console.print(f"[green]💾 Commit realizado:[/green] {message}")
+
+    def create_checkpoint(self, tag: str) -> bool:
+        """Create a lightweight git checkpoint for iteration rollback safety."""
+        status = self._run_git("status", "--porcelain")
+        if not status:
+            return False
+        self._run_git("add", "-A")
+        self._run_git("commit", "-m", f"checkpoint: {tag}", "--no-verify")
+        console.print(f"[dim cyan]📌 Checkpoint creado:[/dim cyan] {tag}")
+        return True
+
+    def rollback_to_checkpoint(self, steps: int = 1) -> None:
+        """Revert working tree to the state of previous checkpoint."""
+        self._run_git("reset", "--hard", f"HEAD~{steps}")
+        console.print(f"[bold yellow]⏪ Rollback realizado:[/bold yellow] Restaurado estado previo.")
 
     def generate_pr_content(
         self,

@@ -15,6 +15,11 @@ console = Console()
 litellm.suppress_debug_info = True
 
 
+class BudgetExceededError(RuntimeError):
+    """Raised when cumulative LLM spending exceeds the configured maximum budget."""
+    pass
+
+
 class ModelTier(str, Enum):
     TIER1_REASONING = "reasoning"  # Planner, Senior Developer, Refactoring
     TIER2_FAST = "fast"            # Triage, Code Reviewer, UI Reviewer, Summarizer
@@ -112,6 +117,12 @@ class LLMRouter:
 
         self.total_cost += cost
         self.total_tokens += tot_tokens
+
+        max_budget = getattr(self.config.loop, "max_cost_usd", None)
+        if max_budget and self.total_cost > max_budget:
+            raise BudgetExceededError(
+                f"Límite de presupuesto excedido: ${self.total_cost:.4f} USD gastados (límite configurado: ${max_budget:.2f} USD)"
+            )
 
         return LLMResponse(
             content=content,

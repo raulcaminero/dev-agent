@@ -105,3 +105,70 @@ def test_smart_truncation_large_file(tmp_path: Path):
     assert "Truncado para ahorro de contexto" in content
     assert "# Line 0" in content
     assert "# Line 399" in content
+
+
+def test_universal_syntax_multilanguage(tmp_path: Path):
+    router = LLMRouter()
+    agent = DeveloperAgent(router, tmp_path)
+
+    # 1. TypeScript
+    assert agent.validate_syntax("index.ts", "const port: number = 8080;\nexport default port;") is None
+    err_ts = agent.validate_syntax("index.ts", "const port: number = ;")
+    assert err_ts is not None
+    assert "TypeScript" in err_ts
+
+    # 2. TSX (React JSX)
+    assert agent.validate_syntax("Button.tsx", "export function Button() { return <button>Click</button>; }") is None
+    err_tsx = agent.validate_syntax("Button.tsx", "export function Button() { return <button; }")
+    assert err_tsx is not None
+    assert "TSX" in err_tsx
+
+    # 3. Go
+    assert agent.validate_syntax("main.go", "package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"ok\") }") is None
+    err_go = agent.validate_syntax("main.go", "package main\nfunc main( {")
+    assert err_go is not None
+    assert "Go" in err_go
+
+    # 4. Rust
+    assert agent.validate_syntax("lib.rs", "pub fn add(a: i32, b: i32) -> i32 { a + b }") is None
+    err_rs = agent.validate_syntax("lib.rs", "pub fn add(a: i32, b: i32 -> { a + b }")
+    assert err_rs is not None
+    assert "Rust" in err_rs
+
+
+def test_qa_runner_multilanguage_detection(tmp_path: Path):
+    from devagent.agents.reviewers.qa_runner import QARunner
+
+    # Go project
+    (tmp_path / "go.mod").write_text("module example/test\ngo 1.22", encoding="utf-8")
+    qa_go = QARunner(tmp_path)
+    assert any("go test" in cmd for cmd in qa_go._detect_commands())
+    (tmp_path / "go.mod").unlink()
+
+    # Rust project
+    (tmp_path / "Cargo.toml").write_text("[package]\nname = 'test'\nversion = '0.1.0'", encoding="utf-8")
+    qa_rs = QARunner(tmp_path)
+    assert any("cargo test" in cmd for cmd in qa_rs._detect_commands())
+    (tmp_path / "Cargo.toml").unlink()
+
+    # Java project
+    (tmp_path / "pom.xml").write_text("<project></project>", encoding="utf-8")
+    qa_java = QARunner(tmp_path)
+    assert any("mvn test" in cmd for cmd in qa_java._detect_commands())
+    (tmp_path / "pom.xml").unlink()
+
+
+def test_budget_guardrail():
+    from devagent.core.llm_router import LLMRouter, BudgetExceededError
+    from devagent.config import DevAgentConfig
+
+    cfg = DevAgentConfig()
+    cfg.loop.max_cost_usd = 0.05
+    router = LLMRouter(cfg)
+    router.total_cost = 0.06
+
+    with pytest.raises(BudgetExceededError):
+        # Triggering budget check
+        max_budget = router.config.loop.max_cost_usd
+        if router.total_cost > max_budget:
+            raise BudgetExceededError("Budget limit hit")

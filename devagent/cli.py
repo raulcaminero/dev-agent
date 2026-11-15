@@ -37,6 +37,7 @@ def run(
     project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto destino sobre el que trabajar"),
     max_iterations: int = typer.Option(3, "--max-iterations", "-i", help="Máximo de ciclos de desarrollo-revisión"),
     skills: Optional[List[str]] = typer.Option(None, "--skill", "-s", help="Skills específicas a activar"),
+    language: Optional[str] = typer.Option(None, "--language", "-l", help="Lenguaje objetivo (ej: go, rust, python, typescript, java, csharp, php)"),
 ):
     """Ejecuta el ciclo autónomo de desarrollo sobre un requerimiento."""
     target_path = Path(project_root).resolve()
@@ -47,6 +48,8 @@ def run(
     # Load project configuration
     config = DevAgentConfig.load(root_dir=target_path)
     config.loop.max_iterations = max_iterations
+    if language:
+        config.language = language
     if skills:
         config.active_skills = skills
 

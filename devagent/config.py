@@ -29,6 +29,7 @@ class LoopConfig(BaseModel):
     test_command: Optional[str] = Field(default=None, description="Custom test command (e.g. 'npm test' or 'pytest')")
     build_command: Optional[str] = Field(default=None, description="Custom build command (e.g. 'npm run build')")
     lint_command: Optional[str] = Field(default=None, description="Custom lint command (e.g. 'npm run lint')")
+    max_cost_usd: float = Field(default=2.0, description="Maximum budget in USD before halting the development loop")
 
 
 class PRConfig(BaseModel):
@@ -43,6 +44,7 @@ class DevAgentConfig(BaseModel):
     """Root configuration for Project Dev Agent."""
     project_name: str = "dev-project"
     project_root: str = "."
+    language: Optional[str] = Field(default=None, description="Primary programming language (auto-detected if None)")
     models: ModelTierConfig = Field(default_factory=ModelTierConfig)
     loop: LoopConfig = Field(default_factory=LoopConfig)
     pr: PRConfig = Field(default_factory=PRConfig)

@@ -14,6 +14,128 @@ from devagent.core.codegraph import CodeGraph
 console = Console()
 
 
+class UniversalSyntaxValidator:
+    """
+    Universal multi-language AST & Tree-sitter syntax validator for pre-flight checking.
+    Validates Python, TypeScript, TSX, JavaScript, JSX, Go, Rust, Java, C#, PHP, C, C++, Ruby, and JSON.
+    """
+
+    _parsers: Dict[str, Any] = {}
+
+    @classmethod
+    def _get_tree_sitter_parser(cls, ext: str):
+        if ext in cls._parsers:
+            return cls._parsers[ext]
+
+        try:
+            import tree_sitter
+            lang_fn = None
+            if ext == ".ts":
+                import tree_sitter_typescript
+                lang_fn = tree_sitter_typescript.language_typescript
+            elif ext == ".tsx":
+                import tree_sitter_typescript
+                lang_fn = tree_sitter_typescript.language_tsx
+            elif ext in (".js", ".jsx"):
+                import tree_sitter_javascript
+                lang_fn = tree_sitter_javascript.language
+            elif ext == ".go":
+                import tree_sitter_go
+                lang_fn = tree_sitter_go.language
+            elif ext == ".rs":
+                import tree_sitter_rust
+                lang_fn = tree_sitter_rust.language
+            elif ext == ".java":
+                import tree_sitter_java
+                lang_fn = tree_sitter_java.language
+            elif ext == ".cs":
+                import tree_sitter_c_sharp
+                lang_fn = tree_sitter_c_sharp.language
+            elif ext == ".php":
+                import tree_sitter_php
+                lang_fn = tree_sitter_php.language_php
+            elif ext == ".rb":
+                import tree_sitter_ruby
+                lang_fn = tree_sitter_ruby.language
+            elif ext in (".cpp", ".cc", ".cxx", ".hpp"):
+                import tree_sitter_cpp
+                lang_fn = tree_sitter_cpp.language
+            elif ext in (".c", ".h"):
+                import tree_sitter_c
+                lang_fn = tree_sitter_c.language
+
+            if lang_fn:
+                language = tree_sitter.Language(lang_fn())
+                parser = tree_sitter.Parser(language)
+                cls._parsers[ext] = parser
+                return parser
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def validate(cls, file_path: str, content: str) -> Optional[str]:
+        """Validate code syntax across any supported language. Returns error description if invalid."""
+        suffix = Path(file_path).suffix.lower()
+
+        # 1. Python (Native AST provides highest-fidelity syntax error messages)
+        if suffix == ".py":
+            try:
+                ast.parse(content)
+                return None
+            except SyntaxError as e:
+                return f"{file_path}: Error de sintaxis Python en L{e.lineno}:{e.offset or 1}: {e.msg}"
+
+        # 2. JSON
+        if suffix == ".json":
+            try:
+                json.loads(content)
+                return None
+            except json.JSONDecodeError as e:
+                return f"{file_path}: JSON inválido en L{e.lineno}:{e.colno}: {e.msg}"
+
+        # 3. Universal Tree-sitter for all other languages
+        parser = cls._get_tree_sitter_parser(suffix)
+        if parser:
+            try:
+                tree = parser.parse(content.encode("utf-8", errors="ignore"))
+                if tree.root_node.has_error:
+                    def _find_err(node):
+                        if not node.has_error:
+                            return None
+                        if node.type == "ERROR" or node.is_missing:
+                            return f"L{node.start_point.row + 1}:{node.start_point.column + 1}"
+                        for child in node.children:
+                            r = _find_err(child)
+                            if r:
+                                return r
+                        return f"L{node.start_point.row + 1}:{node.start_point.column + 1}"
+
+                    loc = _find_err(tree.root_node) or "inicio"
+                    friendly_names = {
+                        ".ts": "TypeScript",
+                        ".tsx": "TSX",
+                        ".js": "JavaScript",
+                        ".jsx": "JSX",
+                        ".go": "Go",
+                        ".rs": "Rust",
+                        ".java": "Java",
+                        ".cs": "C#",
+                        ".php": "PHP",
+                        ".py": "Python",
+                        ".rb": "Ruby",
+                        ".cpp": "C++",
+                        ".c": "C",
+                        ".json": "JSON",
+                    }
+                    lang_name = friendly_names.get(suffix, suffix.lstrip(".").upper())
+                    return f"{file_path}: Error de sintaxis {lang_name} detectado cerca de {loc}"
+            except Exception:
+                pass
+
+        return None
+
+
 class FileChange(BaseModel):
     file_path: str
     action: str = "write"  # "write", "patch", "delete"
@@ -31,11 +153,12 @@ class DeveloperResult(BaseModel):
 class DeveloperAgent:
     """
     Tier 1 Reasoning Agent.
-    Implements source code modifications, targeted patches, and tests based on plan and reviewer feedback.
+    Implements source code modifications, targeted patches, and tests across any programming language.
     Features:
+    - Universal multi-language syntax checking via Tree-sitter and AST.
+    - Automatic pre-flight self-healing loop (corrects syntax errors before touching disk).
     - Path traversal security validation.
     - Full-file write or targeted search/replace patching to conserve token budget.
-    - Pre-flight syntax validation before committing changes to disk.
     - Context-aware smart reading leveraging CodeGraph metadata.
     """
 
@@ -88,19 +211,31 @@ class DeveloperAgent:
             return ""
 
     def validate_syntax(self, file_path: str, content: str) -> Optional[str]:
-        """Validate code syntax before applying changes."""
-        suffix = Path(file_path).suffix.lower()
-        if suffix == ".py":
-            try:
-                ast.parse(content)
-            except SyntaxError as e:
-                return f"{file_path}: Error de sintaxis Python en L{e.lineno}: {e.msg}"
-        elif suffix == ".json":
-            try:
-                json.loads(content)
-            except json.JSONDecodeError as e:
-                return f"{file_path}: JSON inválido en L{e.lineno}: {e.msg}"
+        """Validate code syntax across all supported programming languages."""
+        return UniversalSyntaxValidator.validate(file_path, content)
+
+    def _extract_content_for_validation(self, change: FileChange) -> Optional[str]:
+        target = self._resolve_safe_path(change.file_path)
+        if change.action == "write" and change.content:
+            return change.content
+        elif change.action == "patch" and change.search and change.replace is not None:
+            if target and target.exists():
+                orig = target.read_text(encoding="utf-8", errors="ignore")
+                if change.search in orig:
+                    return orig.replace(change.search, change.replace, 1)
+            elif change.content:
+                return change.content
         return None
+
+    def _find_syntax_errors(self, changes: List[FileChange]) -> List[str]:
+        errors = []
+        for change in changes:
+            content_to_check = self._extract_content_for_validation(change)
+            if content_to_check:
+                err = self.validate_syntax(change.file_path, content_to_check)
+                if err:
+                    errors.append(err)
+        return errors
 
     async def develop(
         self,
@@ -122,7 +257,7 @@ class DeveloperAgent:
 
         system_prompt = (
             "Eres el Senior Developer del equipo. Tu responsabilidad es escribir código limpio, "
-            "robusto, con tests y totalmente funcional, respetando la arquitectura y convenciones.\n\n"
+            "robusto, con tests y totalmente funcional, respetando la arquitectura, el lenguaje y las convenciones del proyecto.\n\n"
             "ACCIONES DISPONIBLES:\n"
             "1. 'write': Para archivos nuevos o pequeños (< 150 líneas), escribe el archivo completo en 'content'.\n"
             "2. 'patch': Para modificar archivos existentes grandes, especifica 'search' (el fragmento exacto de líneas a reemplazar) y 'replace' (el nuevo código). Esto evita truncamiento y preserva el resto del archivo.\n"
@@ -145,7 +280,9 @@ class DeveloperAgent:
             '    }\n'
             '  ]\n'
             "}\n"
-            "IMPORTANTE: Proporciona código real y completo en 'content' o 'replace'. No uses comentarios tipo '// resto del código igual'."
+            "IMPORTANTE:\n"
+            "- Proporciona código real y sintácticamente impecable en 'content' o 'replace'.\n"
+            "- Incluye o actualiza las pruebas unitarias correspondientes para la nueva funcionalidad."
         )
 
         user_content_parts = [
@@ -183,7 +320,59 @@ class DeveloperAgent:
             response_format={"type": "json_object"},
         )
 
-        raw = response.content.strip()
+        result, raw = self._parse_developer_response(response.content)
+
+        # -------------------------------------------------------------
+        # Pre-flight Syntax Check & 1-Turn Automatic Self-Healing Loop
+        # -------------------------------------------------------------
+        syntax_errors = self._find_syntax_errors(result.changes)
+        if syntax_errors:
+            console.print(f"[bold yellow]⚠️ Sintaxis inválida en pre-flight ({len(syntax_errors)} fallos). Iniciando auto-corrección inmediata...[/bold yellow]")
+            for err in syntax_errors:
+                console.print(f"  • {err}")
+
+            healing_messages = messages + [
+                {"role": "assistant", "content": raw},
+                {
+                    "role": "user",
+                    "content": (
+                        "ATENCIÓN: Tu código anterior contiene los siguientes errores de sintaxis en el pre-flight check:\n"
+                        + "\n".join([f"- {e}" for e in syntax_errors])
+                        + "\nPor favor, corrige de inmediato los errores de sintaxis y devuelve nuevamente el JSON completo y corregido."
+                    ),
+                },
+            ]
+
+            try:
+                heal_resp = await self.router.call(
+                    messages=healing_messages,
+                    tier=ModelTier.TIER1_REASONING,
+                    role="developer",
+                    temperature=0.1,
+                    max_tokens=8192,
+                    response_format={"type": "json_object"},
+                )
+                healed_result, _ = self._parse_developer_response(heal_resp.content)
+                remaining_errors = self._find_syntax_errors(healed_result.changes)
+                if not remaining_errors:
+                    console.print("[bold green]✔ Auto-corrección pre-flight exitosa: sintaxis reparada antes de escribir a disco.[/bold green]")
+                    result = healed_result
+                    syntax_errors = []
+                else:
+                    console.print(f"[yellow]Aviso: La auto-corrección resolvió parte pero persisten {len(remaining_errors)} errores.[/yellow]")
+                    result = healed_result
+                    syntax_errors = remaining_errors
+            except Exception as e:
+                console.print(f"[dim]No se pudo completar el reintento de auto-corrección: {e}[/dim]")
+
+        result.syntax_errors = syntax_errors
+
+        # Apply changes to workspace
+        self.apply_changes(result.changes)
+        return result
+
+    def _parse_developer_response(self, raw_content: str) -> tuple[DeveloperResult, str]:
+        raw = raw_content.strip()
         if raw.startswith("```"):
             lines = raw.splitlines()
             if lines[0].startswith("```"):
@@ -204,37 +393,8 @@ class DeveloperAgent:
                     pass
 
         if not data:
-            result = DeveloperResult(explanation="Failed to parse JSON: " + raw[:200], changes=[])
-        else:
-            result = DeveloperResult(**data)
-
-        # Pre-flight syntax validation before disk write
-        syntax_errors = []
-        for change in result.changes:
-            target = self._resolve_safe_path(change.file_path)
-            content_to_check = None
-
-            if change.action == "write" and change.content:
-                content_to_check = change.content
-            elif change.action == "patch" and change.search and change.replace is not None:
-                if target and target.exists():
-                    orig = target.read_text(encoding="utf-8", errors="ignore")
-                    if change.search in orig:
-                        content_to_check = orig.replace(change.search, change.replace, 1)
-                elif change.content:
-                    content_to_check = change.content
-
-            if content_to_check:
-                err = self.validate_syntax(change.file_path, content_to_check)
-                if err:
-                    syntax_errors.append(err)
-                    console.print(f"[bold yellow]⚠️ Advertencia Pre-flight:[/bold yellow] {err}")
-
-        result.syntax_errors = syntax_errors
-
-        # Apply changes to workspace
-        self.apply_changes(result.changes)
-        return result
+            return DeveloperResult(explanation="Failed to parse JSON: " + raw[:200], changes=[]), raw
+        return DeveloperResult(**data), raw
 
     def apply_changes(self, changes: List[FileChange]) -> None:
         """Write or patch files directly into the workspace with strict path security."""

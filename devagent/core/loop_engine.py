@@ -6,7 +6,7 @@ from rich.console import Console
 from rich.table import Table
 
 from devagent.config import DevAgentConfig
-from devagent.core.llm_router import LLMRouter
+from devagent.core.llm_router import LLMRouter, BudgetExceededError
 from devagent.core.codegraph import CodeGraph
 from devagent.core.git_manager import GitManager
 from devagent.skills.loader import SkillManager
@@ -48,7 +48,13 @@ class LoopEngine:
         self.developer = DeveloperAgent(self.router, self.root_dir, graph=self.graph)
         self.code_reviewer = CodeReviewer(self.router)
         self.ui_reviewer = UIReviewer(self.router)
-        self.qa_runner = QARunner(self.root_dir, custom_test_cmd=self.config.loop.test_command)
+        self.qa_runner = QARunner(
+            self.root_dir,
+            custom_test_cmd=self.config.loop.test_command,
+            custom_build_cmd=self.config.loop.build_command,
+            custom_lint_cmd=self.config.loop.lint_command,
+            language=self.config.language,
+        )
 
     async def execute(self, ticket_text: str, ticket_id: Optional[str] = None) -> bool:
         """Run the end-to-end development loop."""
@@ -87,80 +93,89 @@ class LoopEngine:
         last_reviews: List[ReviewResult] = []
         unresolved_issues: List[str] = []
 
-        while iteration < max_iter and not passed:
-            iteration += 1
-            console.rule(f"[bold blue]🔄 Iteración {iteration} / {max_iter}[/bold blue]")
+        try:
+            while iteration < max_iter and not passed:
+                iteration += 1
+                console.rule(f"[bold blue]🔄 Iteración {iteration} / {max_iter}[/bold blue]")
 
-            # A. Developer Agent implements changes
-            with console.status(f"[bold green]Developer Agent escribiendo código (Iteración {iteration})..."):
-                dev_res = await self.developer.develop(
-                    ticket_text=ticket_text,
-                    plan=plan,
-                    feedback=feedback,
-                    previous_diff=previous_diff,
-                    active_skills_prompt=skills_prompt,
-                )
+                # Create safety checkpoint of current working state
+                if iteration > 1:
+                    self.git.create_checkpoint(f"iter-{iteration - 1}")
 
-            console.print(f"[dim]Explicación del Coder:[/dim] {dev_res.explanation}")
-            if dev_res.syntax_errors:
-                for syn_err in dev_res.syntax_errors:
-                    console.print(f"[yellow]⚠️ Sintaxis pre-flight:[/yellow] {syn_err}")
-
-            # B. Get current Git diff
-            current_diff = self.git.get_diff()
-
-            # C. Parallel Triad of Unbiased Reviewers
-            console.print("\n[bold]⚖️ Ejecutando Tríada de Revisores Imparciales en Paralelo...[/bold]")
-            with console.status("[bold yellow]Evaluando Código, UI/UX y Tests..."):
-                reviews: List[ReviewResult] = await asyncio.gather(
-                    self.code_reviewer.review(
+                # A. Developer Agent implements changes
+                with console.status(f"[bold green]Developer Agent escribiendo código (Iteración {iteration})..."):
+                    dev_res = await self.developer.develop(
                         ticket_text=ticket_text,
-                        git_diff=current_diff,
-                        acceptance_criteria=plan.acceptance_criteria,
-                        skills_prompt=skills_prompt,
-                    ),
-                    self.ui_reviewer.review(
-                        ticket_text=ticket_text,
-                        git_diff=current_diff,
-                        acceptance_criteria=plan.acceptance_criteria,
-                        skills_prompt=skills_prompt,
-                    ),
-                    self.qa_runner.run_tests() if self.config.loop.run_qa_tests else self._dummy_qa(),
-                )
+                        plan=plan,
+                        feedback=feedback,
+                        previous_diff=previous_diff,
+                        active_skills_prompt=skills_prompt,
+                    )
 
-            last_reviews = reviews
+                console.print(f"[dim]Explicación del Coder:[/dim] {dev_res.explanation}")
+                if dev_res.syntax_errors:
+                    for syn_err in dev_res.syntax_errors:
+                        console.print(f"[yellow]⚠️ Sintaxis persistente:[/yellow] {syn_err}")
 
-            # D. Render review table
-            table = Table(title=f"Resultados de la Revisión (Iteración {iteration})")
-            table.add_column("Revisor", style="cyan")
-            table.add_column("Estado", justify="center")
-            table.add_column("Score", justify="right")
-            table.add_column("Resumen")
+                # B. Get current Git diff
+                current_diff = self.git.get_diff()
 
-            all_passed = True
-            current_feedback_items = []
+                # C. Parallel Triad of Unbiased Reviewers
+                console.print("\n[bold]⚖️ Ejecutando Tríada de Revisores Imparciales en Paralelo...[/bold]")
+                with console.status("[bold yellow]Evaluando Código, UI/UX y Tests..."):
+                    reviews: List[ReviewResult] = await asyncio.gather(
+                        self.code_reviewer.review(
+                            ticket_text=ticket_text,
+                            git_diff=current_diff,
+                            acceptance_criteria=plan.acceptance_criteria,
+                            skills_prompt=skills_prompt,
+                        ),
+                        self.ui_reviewer.review(
+                            ticket_text=ticket_text,
+                            git_diff=current_diff,
+                            acceptance_criteria=plan.acceptance_criteria,
+                            skills_prompt=skills_prompt,
+                        ),
+                        self.qa_runner.run_tests() if self.config.loop.run_qa_tests else self._dummy_qa(),
+                    )
 
-            for rev in reviews:
-                status_str = "[bold green]APROBADO[/bold green]" if rev.passed else "[bold red]RECHAZADO[/bold red]"
-                table.add_row(rev.reviewer_name.upper(), status_str, f"{rev.score}/10", rev.summary)
-                if not rev.passed:
-                    all_passed = False
-                    for iss in rev.issues:
-                        current_feedback_items.append(f"[{rev.reviewer_name.upper()}]: {iss}")
+                last_reviews = reviews
 
-            console.print(table)
+                # D. Render review table
+                table = Table(title=f"Resultados de la Revisión (Iteración {iteration})")
+                table.add_column("Revisor", style="cyan")
+                table.add_column("Estado", justify="center")
+                table.add_column("Score", justify="right")
+                table.add_column("Resumen")
 
-            if all_passed:
-                passed = True
-                console.print(f"\n[bold green]🎉 ¡Todos los revisores han aprobado los cambios en la iteración {iteration}![/bold green]\n")
-                break
-            else:
-                unresolved_issues = current_feedback_items
-                previous_diff = current_diff
-                feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
-                    [f"- {item}" for item in current_feedback_items]
-                )
-                console.print(f"[yellow]⚠️ Fallos detectados. Devolviendo feedback al Developer Agent...[/yellow]\n")
+                all_passed = True
+                current_feedback_items = []
+
+                for rev in reviews:
+                    status_str = "[bold green]APROBADO[/bold green]" if rev.passed else "[bold red]RECHAZADO[/bold red]"
+                    table.add_row(rev.reviewer_name.upper(), status_str, f"{rev.score}/10", rev.summary)
+                    if not rev.passed:
+                        all_passed = False
+                        for iss in rev.issues:
+                            current_feedback_items.append(f"[{rev.reviewer_name.upper()}]: {iss}")
+
+                console.print(table)
+
+                if all_passed:
+                    passed = True
+                    console.print(f"\n[bold green]🎉 ¡Todos los revisores han aprobado los cambios en la iteración {iteration}![/bold green]\n")
+                    break
+                else:
+                    unresolved_issues = current_feedback_items
+                    previous_diff = current_diff
+                    feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
+                        [f"- {item}" for item in current_feedback_items]
+                    )
+                    console.print(f"[yellow]⚠️ Fallos detectados. Devolviendo feedback al Developer Agent...[/yellow]\n")
+        except BudgetExceededError as budget_err:
+            console.print(f"\n[bold red]⛔ Freno de Presupuesto Activado:[/bold red] {budget_err}")
+            unresolved_issues.append(f"Freno de seguridad de presupuesto: {budget_err}")
+            passed = False
 
         # 6. Commit changes to branch
         commit_msg = f"feat: {plan.task_summary}" if passed else f"wip: {plan.task_summary} (unresolved)"
