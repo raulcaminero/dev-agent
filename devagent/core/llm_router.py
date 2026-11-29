@@ -1,5 +1,7 @@
 from __future__ import annotations
 import os
+# Ensure LiteLLM uses local backup cost map and doesn't block on network
+os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 import time
 from enum import Enum
 from typing import List, Dict, Any, Optional

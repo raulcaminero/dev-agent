@@ -56,7 +56,7 @@ class LoopEngine:
             language=self.config.language,
         )
 
-    async def execute(self, ticket_text: str, ticket_id: Optional[str] = None) -> bool:
+    async def execute(self, ticket_text: str, ticket_id: Optional[str] = None, interactive: bool = False) -> bool:
         """Run the end-to-end development loop."""
         console.rule("[bold cyan]🤖 Iniciando Project Dev Agent[/bold cyan]")
         console.print(f"[bold]Requerimiento:[/bold] {ticket_text}\n")
@@ -79,6 +79,14 @@ class LoopEngine:
         for step in plan.step_by_step_plan:
             console.print(f"  • {step}")
         console.print(f"[dim]Archivos a tocar:[/dim] {', '.join(plan.files_to_touch) or 'Auto-detectados'}\n")
+
+        # User confirmation checkpoint if interactive mode requested
+        if interactive:
+            import typer
+            confirm = typer.confirm("¿Deseas proceder con este plan de implementación?", default=True)
+            if not confirm:
+                console.print("[yellow]Operación cancelada por el usuario antes de modificar archivos.[/yellow]")
+                return False
 
         # 4. Create git branch
         slug = ticket_id or plan.task_summary[:25]
@@ -116,6 +124,9 @@ class LoopEngine:
                 if dev_res.syntax_errors:
                     for syn_err in dev_res.syntax_errors:
                         console.print(f"[yellow]⚠️ Sintaxis persistente:[/yellow] {syn_err}")
+                if dev_res.apply_errors:
+                    for app_err in dev_res.apply_errors:
+                        console.print(f"[bold red]❌ Error al escribir/parchear archivo:[/bold red] {app_err}")
 
                 # B. Get current Git diff
                 current_diff = self.git.get_diff()
@@ -136,7 +147,7 @@ class LoopEngine:
                             acceptance_criteria=plan.acceptance_criteria,
                             skills_prompt=skills_prompt,
                         ),
-                        self.qa_runner.run_tests() if self.config.loop.run_qa_tests else self._dummy_qa(),
+                        self.qa_runner.run_tests(git_diff=current_diff) if self.config.loop.run_qa_tests else self._dummy_qa(),
                     )
 
                 last_reviews = reviews
@@ -159,6 +170,12 @@ class LoopEngine:
                         for iss in rev.issues:
                             current_feedback_items.append(f"[{rev.reviewer_name.upper()}]: {iss}")
 
+                # If there were file application or patch errors, block approval
+                if dev_res.apply_errors:
+                    all_passed = False
+                    for app_err in dev_res.apply_errors:
+                        current_feedback_items.append(f"[PATCH_FAILURE]: {app_err}")
+
                 console.print(table)
 
                 if all_passed:
@@ -179,7 +196,10 @@ class LoopEngine:
 
         # 6. Commit changes to branch
         commit_msg = f"feat: {plan.task_summary}" if passed else f"wip: {plan.task_summary} (unresolved)"
-        self.git.commit_all(commit_msg)
+        committed = self.git.commit_all(commit_msg)
+        if not committed:
+            unresolved_issues.append("Bloqueo de seguridad: Fuga de secretos detectada en los cambios.")
+            passed = False
 
         # 7. Generate Pull Request
         pr_summary = self.git.generate_pr_content(

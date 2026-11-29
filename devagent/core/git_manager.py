@@ -1,8 +1,9 @@
 from __future__ import annotations
+import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple, Pattern
 from pydantic import BaseModel
 from rich.console import Console
 
@@ -20,23 +21,55 @@ class PRSummary(BaseModel):
 
 
 class GitManager:
-    """Handles git branching, commits, and Pull Request creation via GitHub CLI or local PR files."""
+    """Handles git branching, commits, secret leak scanning, and Pull Request creation via GitHub CLI or local PR files."""
+
+    SECRET_PATTERNS: List[Tuple[Pattern[str], str]] = [
+        (re.compile(r"sk-[a-zA-Z0-9_-]{20,}"), "OpenAI / Claude Secret Key (sk-...)"),
+        (re.compile(r"AIza[0-9A-Za-z-_]{35}"), "Google Gemini / Cloud API Key"),
+        (re.compile(r"ghp_[a-zA-Z0-9]{36}"), "GitHub Personal Access Token"),
+        (re.compile(r"-----BEGIN (?:RSA|EC|OPENSSH|PRIVATE) KEY-----"), "Llave Criptográfica Privada"),
+    ]
 
     def __init__(self, project_root: str | Path, target_branch: str = "main", branch_prefix: str = "ai-dev/"):
         self.project_root = Path(project_root).resolve()
         self.target_branch = target_branch
         self.branch_prefix = branch_prefix
 
-    def _run_git(self, *args: str) -> str:
+    def check_secret_leaks(self) -> List[str]:
+        """Inspect staged and unstaged diff to detect accidental secret leakage."""
+        diff = self.get_diff()
+        leaks = []
+
+        # Check if .env or credential files are being tracked/added
+        status = self._run_git("status", "--porcelain")
+        for line in status.splitlines():
+            file_part = line.strip().split()[-1]
+            if file_part.endswith(".env") or file_part.endswith(".pem") or file_part.endswith(".key"):
+                leaks.append(f"Archivo sensible detectado para commit: {file_part}")
+
+        # Check diff content additions (lines starting with +)
+        for pattern, desc in self.SECRET_PATTERNS:
+            for line in diff.splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    if pattern.search(line):
+                        leaks.append(f"Posible fuga de secreto detectada ({desc})")
+                        break
+
+        return leaks
+
+    def _run_git_proc(self, *args: str) -> subprocess.CompletedProcess[str]:
         cmd = ["git"] + list(args)
-        result = subprocess.run(
+        return subprocess.run(
             cmd,
             cwd=str(self.project_root),
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.returncode != 0:
+
+    def _run_git(self, *args: str) -> str:
+        result = self._run_git_proc(*args)
+        if result.returncode != 0 and result.stderr.strip():
             console.print(f"[dim yellow]Git notice: {result.stderr.strip()}[/dim yellow]")
         return result.stdout.strip()
 
@@ -54,15 +87,25 @@ class GitManager:
         console.print(f"[cyan]🌿 Rama creada y seleccionada:[/cyan] [bold]{branch_name}[/bold]")
         return branch_name
 
-    def commit_all(self, message: str) -> None:
-        """Stage all modified and untracked files and commit."""
+    def commit_all(self, message: str) -> bool:
+        """Stage all modified and untracked files and commit with secret leak guard."""
         status = self._run_git("status", "--porcelain")
         if not status:
             console.print("[dim]Sin cambios pendientes para confirmar.[/dim]")
-            return
+            return True
+
+        leaks = self.check_secret_leaks()
+        if leaks:
+            console.print("[bold red]⛔ BLOQUEO DE SEGURIDAD: Se detectaron posibles secretos en los cambios:[/bold red]")
+            for leak in leaks:
+                console.print(f"  • [red]{leak}[/red]")
+            console.print("[yellow]Aviso: No se confirmó el commit para evitar fugas de credenciales.[/yellow]")
+            return False
+
         self._run_git("add", "-A")
         self._run_git("commit", "-m", message)
         console.print(f"[green]💾 Commit realizado:[/green] {message}")
+        return True
 
     def create_checkpoint(self, tag: str) -> bool:
         """Create a lightweight git checkpoint for iteration rollback safety."""
@@ -152,7 +195,7 @@ class GitManager:
         )
 
     def publish_pr(self, pr: PRSummary) -> None:
-        """Attempt to publish via GitHub CLI (`gh`), or write local markdown artifact."""
+        """Attempt to push branch and publish via GitHub CLI (`gh`), or write local markdown artifact."""
         # Always save PR description locally for transparency
         pr_dir = self.project_root / ".devagent"
         pr_dir.mkdir(parents=True, exist_ok=True)
@@ -160,7 +203,22 @@ class GitManager:
         pr_file.write_text(f"Title: {pr.title}\nDraft: {pr.is_draft}\n\n{pr.body}", encoding="utf-8")
         console.print(f"[cyan]📄 Resumen de PR guardado en:[/cyan] [bold]{pr_file}[/bold]")
 
-        # Check if `gh` CLI exists
+        # 1. Check for remote repository
+        remotes = self._run_git("remote").split()
+        if "origin" not in remotes:
+            console.print("[dim]No se detectó el remoto 'origin'. Rama lista localmente para hacer push manual.[/dim]")
+            return
+
+        # 2. Push branch to remote
+        console.print(f"[cyan]⬆️ Subiendo rama al remoto 'origin':[/cyan] [bold]{pr.branch_name}[/bold]...")
+        push_res = self._run_git_proc("push", "-u", "origin", pr.branch_name)
+        if push_res.returncode != 0:
+            err_msg = push_res.stderr.strip() or push_res.stdout.strip()
+            console.print(f"[yellow]Aviso: No se pudo subir la rama al remoto ({err_msg}). Omitiendo creación de PR en GitHub.[/yellow]")
+            return
+        console.print(f"[green]✔ Rama {pr.branch_name} subida exitosamente al remoto.[/green]")
+
+        # 3. Create PR via GitHub CLI (`gh`) if installed
         if shutil.which("gh"):
             try:
                 cmd = [
@@ -168,15 +226,18 @@ class GitManager:
                     "--title", pr.title,
                     "--body", pr.body,
                     "--base", self.target_branch,
+                    "--head", pr.branch_name,
                 ]
                 if pr.is_draft:
                     cmd.append("--draft")
                 res = subprocess.run(cmd, cwd=str(self.project_root), capture_output=True, text=True)
                 if res.returncode == 0:
-                    console.print(f"[bold green]🚀 Pull Request creado en GitHub:[/bold green] {res.stdout.strip()}")
+                    pr_url = res.stdout.strip()
+                    pr.pr_url = pr_url
+                    console.print(f"[bold green]🚀 Pull Request creado en GitHub:[/bold green] {pr_url}")
                 else:
                     console.print(f"[yellow]Aviso: No se pudo crear el PR en remoto ({res.stderr.strip()}). Archivo guardado localmente.[/yellow]")
             except Exception as e:
                 console.print(f"[yellow]Aviso GitHub CLI: {e}[/yellow]")
         else:
-            console.print("[dim]GitHub CLI ('gh') no detectado en PATH. Rama lista localmente para hacer push manual.[/dim]")
+            console.print("[dim]GitHub CLI ('gh') no detectado en PATH. Rama subida al remoto para abrir PR desde la web.[/dim]")

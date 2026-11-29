@@ -101,7 +101,75 @@ class QARunner:
 
         return cmds
 
-    async def run_tests(self) -> ReviewResult:
+    def _detect_install_commands(self, git_diff: Optional[str] = None) -> List[str]:
+        """Detect package install/restore commands if dependency manifests were touched in the diff."""
+        if not git_diff:
+            return []
+
+        install_cmds = []
+
+        # 1. Node.js
+        if any(m in git_diff for m in ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock")):
+            if (self.project_root / "pnpm-lock.yaml").exists():
+                install_cmds.append("pnpm install")
+            elif (self.project_root / "yarn.lock").exists():
+                install_cmds.append("yarn install")
+            else:
+                install_cmds.append("npm install")
+
+        # 2. Python
+        if any(m in git_diff for m in ("requirements.txt", "pyproject.toml", "setup.py")):
+            if (self.project_root / "requirements.txt").exists():
+                install_cmds.append("pip install -r requirements.txt")
+            elif (self.project_root / "pyproject.toml").exists():
+                install_cmds.append("pip install -e .")
+
+        # 3. Go
+        if any(m in git_diff for m in ("go.mod", "go.sum")):
+            install_cmds.append("go mod tidy")
+
+        # 4. Rust
+        if "Cargo.toml" in git_diff:
+            install_cmds.append("cargo check")
+
+        # 5. PHP
+        if "composer.json" in git_diff:
+            install_cmds.append("composer install")
+
+        return install_cmds
+
+    async def run_tests(self, git_diff: Optional[str] = None) -> ReviewResult:
+        # Pre-execution: auto-install dependencies if manifests were updated
+        install_commands = self._detect_install_commands(git_diff)
+        for cmd in install_commands:
+            try:
+                proc = await asyncio.create_subprocess_shell(
+                    cmd,
+                    cwd=str(self.project_root),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    combined = (stdout.decode("utf-8", errors="ignore") + "\n" + stderr.decode("utf-8", errors="ignore")).strip()
+                    tail = "\n".join(combined.splitlines()[-10:])
+                    return ReviewResult(
+                        reviewer_name="qa_testing",
+                        passed=False,
+                        score=2,
+                        summary=f"Fallo al instalar nuevas dependencias con `{cmd}`.",
+                        issues=[f"Error en instalación de dependencias (`{cmd}`):\n{tail}"],
+                        suggestions=["Verificar nombres y versiones de paquetes en el manifiesto de dependencias."],
+                    )
+            except Exception as e:
+                return ReviewResult(
+                    reviewer_name="qa_testing",
+                    passed=False,
+                    score=2,
+                    summary=f"Error al ejecutar `{cmd}`.",
+                    issues=[f"Excepción al instalar dependencias: {e}"],
+                )
+
         commands = self._detect_commands()
         if not commands:
             return ReviewResult(

@@ -38,6 +38,7 @@ def run(
     max_iterations: int = typer.Option(3, "--max-iterations", "-i", help="Máximo de ciclos de desarrollo-revisión"),
     skills: Optional[List[str]] = typer.Option(None, "--skill", "-s", help="Skills específicas a activar"),
     language: Optional[str] = typer.Option(None, "--language", "-l", help="Lenguaje objetivo (ej: go, rust, python, typescript, java, csharp, php)"),
+    interactive: bool = typer.Option(False, "--interactive", "-it", help="Pausa para confirmar el plan antes de iniciar el desarrollo"),
 ):
     """Ejecuta el ciclo autónomo de desarrollo sobre un requerimiento."""
     target_path = Path(project_root).resolve()
@@ -56,7 +57,13 @@ def run(
     ticket_data = TicketResolver.resolve(ticket)
 
     engine = LoopEngine(config=config, project_root=target_path)
-    success = asyncio.run(engine.execute(ticket_data.to_full_text(), ticket_id=ticket_data.key))
+    success = asyncio.run(
+        engine.execute(
+            ticket_data.to_full_text(),
+            ticket_id=ticket_data.key,
+            interactive=interactive,
+        )
+    )
 
     if success:
         console.print("[bold green]✔ Tarea completada y aprobada con éxito.[/bold green]")

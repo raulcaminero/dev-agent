@@ -148,6 +148,7 @@ class DeveloperResult(BaseModel):
     changes: List[FileChange] = Field(default_factory=list)
     explanation: str = ""
     syntax_errors: List[str] = Field(default_factory=list)
+    apply_errors: List[str] = Field(default_factory=list)
 
 
 class DeveloperAgent:
@@ -237,14 +238,14 @@ class DeveloperAgent:
                     errors.append(err)
         return errors
 
-    async def develop(
+    def build_user_prompt(
         self,
         ticket_text: str,
         plan: PlanOutput,
         feedback: Optional[str] = None,
         previous_diff: Optional[str] = None,
         active_skills_prompt: str = "",
-    ) -> DeveloperResult:
+    ) -> str:
         # Load relevant context files
         context_files_data = []
         all_relevant = list(set(plan.files_to_read + plan.files_to_touch))
@@ -254,6 +255,65 @@ class DeveloperAgent:
                 context_files_data.append(f"### Archivo: `{fpath}`\n```\n{content}\n```")
 
         context_block = "\n\n".join(context_files_data) if context_files_data else "No se leyeron archivos previos."
+
+        # Enrich context with 1-hop neighbor symbol signatures (AST exports) from CodeGraph
+        neighbor_context = ""
+        if self.graph:
+            clean_targets = [str(Path(p)).replace("\\", "/") for p in all_relevant]
+            neighborhood = self.graph.find_neighborhood(clean_targets, hops=1)
+            neighbor_files = neighborhood - set(clean_targets)
+            sig_lines = []
+            for n_file in sorted(neighbor_files):
+                if n_file in self.graph.files_meta:
+                    meta = self.graph.files_meta[n_file]
+                    if meta.exports:
+                        sigs = [s.signature or f"{s.kind} {s.name}" for s in meta.exports[:8]]
+                        sig_lines.append(f"- `{n_file}`: " + ", ".join(sigs))
+            if sig_lines:
+                neighbor_context = (
+                    "### Símbolos de archivos conectados y dependencias (CodeGraph):\n"
+                    + "\n".join(sig_lines)
+                )
+
+        user_content_parts = [
+            f"# TICKET ORIGINAL:\n{ticket_text}",
+            f"# PLAN APROBADO:\n{plan.model_dump_json(indent=2)}",
+            f"# CONTEXTO DE ARCHIVOS ACTUALES:\n{context_block}",
+        ]
+
+        if neighbor_context:
+            user_content_parts.append(f"# ARQUITECTURA / DEPENDENCIAS CERCANAS:\n{neighbor_context}")
+
+        if previous_diff:
+            user_content_parts.append(
+                f"# TU INTENTO DE LA ITERACIÓN ANTERIOR (GIT DIFF):\n```diff\n{previous_diff}\n```"
+            )
+
+        if feedback:
+            user_content_parts.append(
+                f"# OBSERVACIONES Y FEEDBACK DE LOS REVISORES (DEBES RESOLVER ESTO):\n{feedback}"
+            )
+
+        if active_skills_prompt:
+            user_content_parts.append(f"{active_skills_prompt}")
+
+        return "\n\n".join(user_content_parts)
+
+    async def develop(
+        self,
+        ticket_text: str,
+        plan: PlanOutput,
+        feedback: Optional[str] = None,
+        previous_diff: Optional[str] = None,
+        active_skills_prompt: str = "",
+    ) -> DeveloperResult:
+        user_prompt = self.build_user_prompt(
+            ticket_text=ticket_text,
+            plan=plan,
+            feedback=feedback,
+            previous_diff=previous_diff,
+            active_skills_prompt=active_skills_prompt,
+        )
 
         system_prompt = (
             "Eres el Senior Developer del equipo. Tu responsabilidad es escribir código limpio, "
@@ -290,6 +350,9 @@ class DeveloperAgent:
             f"# PLAN APROBADO:\n{plan.model_dump_json(indent=2)}",
             f"# CONTEXTO DE ARCHIVOS ACTUALES:\n{context_block}",
         ]
+
+        if neighbor_context:
+            user_content_parts.append(f"# ARQUITECTURA / DEPENDENCIAS CERCANAS:\n{neighbor_context}")
 
         if previous_diff:
             user_content_parts.append(
@@ -368,7 +431,8 @@ class DeveloperAgent:
         result.syntax_errors = syntax_errors
 
         # Apply changes to workspace
-        self.apply_changes(result.changes)
+        apply_errors = self.apply_changes(result.changes)
+        result.apply_errors = apply_errors
         return result
 
     def _parse_developer_response(self, raw_content: str) -> tuple[DeveloperResult, str]:
@@ -396,12 +460,15 @@ class DeveloperAgent:
             return DeveloperResult(explanation="Failed to parse JSON: " + raw[:200], changes=[]), raw
         return DeveloperResult(**data), raw
 
-    def apply_changes(self, changes: List[FileChange]) -> None:
-        """Write or patch files directly into the workspace with strict path security."""
+    def apply_changes(self, changes: List[FileChange]) -> List[str]:
+        """Write or patch files directly into the workspace with strict path security. Returns list of errors."""
+        errors: List[str] = []
         for change in changes:
             target = self._resolve_safe_path(change.file_path)
             if not target:
+                err_msg = f"Ruta insegura o fuera del proyecto rechazada: {change.file_path}"
                 console.print(f"[bold red]Omitiendo cambio no seguro:[/bold red] {change.file_path}")
+                errors.append(err_msg)
                 continue
 
             try:
@@ -410,23 +477,28 @@ class DeveloperAgent:
                         target.unlink()
                         console.print(f"[red]🗑️ Eliminado:[/red] {change.file_path}")
                 elif change.action == "patch":
-                    self._apply_patch(target, change)
+                    patch_err = self._apply_patch(target, change)
+                    if patch_err:
+                        errors.append(patch_err)
                 else:  # "write"
                     content = change.content or change.replace or ""
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content, encoding="utf-8")
                     console.print(f"[green]✏️ Actualizado/Creado:[/green] {change.file_path}")
             except Exception as e:
-                console.print(f"[bold red]Error al aplicar cambio en {change.file_path}:[/bold red] {e}")
+                err_msg = f"Error al aplicar cambio en {change.file_path}: {e}"
+                console.print(f"[bold red]{err_msg}[/bold red]")
+                errors.append(err_msg)
+        return errors
 
-    def _apply_patch(self, target: Path, change: FileChange) -> None:
-        """Apply targeted search and replace patch with normalized fallback."""
+    def _apply_patch(self, target: Path, change: FileChange) -> Optional[str]:
+        """Apply targeted search and replace patch with normalized fallback. Returns error message if failed."""
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             content = change.replace or change.content or ""
             target.write_text(content, encoding="utf-8")
             console.print(f"[green]✏️ Creado (nuevo archivo vía parche):[/green] {change.file_path}")
-            return
+            return None
 
         original = target.read_text(encoding="utf-8", errors="ignore")
         search_block = change.search or ""
@@ -436,9 +508,11 @@ class DeveloperAgent:
             updated = original.replace(search_block, replace_block, 1)
             target.write_text(updated, encoding="utf-8")
             console.print(f"[green]🧩 Parche aplicado:[/green] {change.file_path}")
+            return None
         elif change.content:
             target.write_text(change.content, encoding="utf-8")
             console.print(f"[yellow]⚠️ Búsqueda no exacta; sobrescrito con contenido:[/yellow] {change.file_path}")
+            return None
         else:
             # Fallback: whitespace-normalized matching
             norm_orig = "\n".join(l.rstrip() for l in original.splitlines())
@@ -447,5 +521,11 @@ class DeveloperAgent:
                 updated = norm_orig.replace(norm_search, replace_block, 1)
                 target.write_text(updated, encoding="utf-8")
                 console.print(f"[green]🧩 Parche aplicado (normalizado):[/green] {change.file_path}")
+                return None
             else:
-                console.print(f"[bold red]❌ Falló parche en {change.file_path}: bloque de búsqueda no encontrado.[/bold red]")
+                err_msg = (
+                    f"Falló parche en {change.file_path}: el bloque 'search' no coincide con el archivo existente. "
+                    "Usa 'write' para sobrescribir o ajusta 'search' exactamente al código actual."
+                )
+                console.print(f"[bold red]❌ {err_msg}[/bold red]")
+                return err_msg
