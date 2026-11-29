@@ -122,6 +122,12 @@ class GitManager:
         self._run_git("reset", "--hard", f"HEAD~{steps}")
         console.print(f"[bold yellow]⏪ Rollback realizado:[/bold yellow] Restaurado estado previo.")
 
+    def discard_uncommitted_changes(self) -> None:
+        """Discard uncommitted changes in working tree, returning cleanly to HEAD."""
+        self._run_git("reset", "--hard", "HEAD")
+        self._run_git("clean", "-fd")
+        console.print("[bold yellow]⏪ Rollback realizado:[/bold yellow] Cambios no confirmados descartados, estado restaurado.")
+
     def generate_pr_content(
         self,
         ticket_text: str,

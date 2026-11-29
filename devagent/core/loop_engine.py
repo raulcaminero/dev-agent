@@ -1,5 +1,8 @@
 from __future__ import annotations
+import time
+import json
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from typing import Optional, List
 from rich.console import Console
@@ -58,6 +61,7 @@ class LoopEngine:
 
     async def execute(self, ticket_text: str, ticket_id: Optional[str] = None, interactive: bool = False) -> bool:
         """Run the end-to-end development loop."""
+        start_time = time.time()
         console.rule("[bold cyan]🤖 Iniciando Project Dev Agent[/bold cyan]")
         console.print(f"[bold]Requerimiento:[/bold] {ticket_text}\n")
 
@@ -98,6 +102,8 @@ class LoopEngine:
         previous_diff = None
         passed = False
         iteration = 0
+        best_score: Optional[int] = None
+        prev_qa_passed = False
         last_reviews: List[ReviewResult] = []
         unresolved_issues: List[str] = []
 
@@ -178,16 +184,42 @@ class LoopEngine:
 
                 console.print(table)
 
+                current_score = sum(rev.score for rev in reviews)
+                qa_passed = any(rev.reviewer_name == "qa_testing" and rev.passed for rev in reviews)
+
                 if all_passed:
                     passed = True
                     console.print(f"\n[bold green]🎉 ¡Todos los revisores han aprobado los cambios en la iteración {iteration}![/bold green]\n")
                     break
                 else:
                     unresolved_issues = current_feedback_items
-                    previous_diff = current_diff
-                    feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
-                        [f"- {item}" for item in current_feedback_items]
+
+                    # Check for severe regression requiring rollback to previous checkpoint
+                    is_regression = (
+                        iteration > 1
+                        and best_score is not None
+                        and ((best_score - current_score >= 8) or (prev_qa_passed and not qa_passed))
                     )
+
+                    if is_regression:
+                        console.print(
+                            f"[bold yellow]⏪ Regresión detectada (Puntaje cayó de {best_score} a {current_score}). "
+                            "Restaurando código al checkpoint anterior...[/bold yellow]"
+                        )
+                        self.git.discard_uncommitted_changes()
+                        current_diff = self.git.get_diff()
+                        feedback = (
+                            f"ALERTA DE REGRESIÓN: Tu último cambio degradó severamente la calidad (puntaje cayó de {best_score} a {current_score} o rompió tests que antes pasaban). "
+                            "El código fue restaurado al estado anterior de la iteración previa. Por favor, sé más conservador y no rompas lo que ya funcionaba:\n"
+                            + "\n".join([f"- {item}" for item in current_feedback_items])
+                        )
+                    else:
+                        best_score = max(best_score or 0, current_score)
+                        prev_qa_passed = qa_passed
+                        previous_diff = current_diff
+                        feedback = "Corrige los siguientes problemas identificados por los revisores:\n" + "\n".join(
+                            [f"- {item}" for item in current_feedback_items]
+                        )
                     console.print(f"[yellow]⚠️ Fallos detectados. Devolviendo feedback al Developer Agent...[/yellow]\n")
         except BudgetExceededError as budget_err:
             console.print(f"\n[bold red]⛔ Freno de Presupuesto Activado:[/bold red] {budget_err}")
@@ -211,7 +243,42 @@ class LoopEngine:
         )
         self.git.publish_pr(pr_summary)
 
-        # 8. Print LLM Telemetry
+        # 8. Save Execution Audit History (.devagent/runs/run_<timestamp>.json)
+        duration_sec = round(time.time() - start_time, 2)
+        run_record = {
+            "ticket_id": ticket_id,
+            "ticket_text": ticket_text,
+            "timestamp": datetime.now().isoformat(),
+            "duration_seconds": duration_sec,
+            "final_status": "APPROVED" if passed else "BLOCKED",
+            "iterations_run": iteration,
+            "max_iterations": max_iter,
+            "models": {
+                "planner": self.config.models.planner_model,
+                "developer": self.config.models.developer_model,
+                "reviewers": {
+                    "code": self.config.models.code_reviewer_model,
+                    "ui": self.config.models.ui_reviewer_model,
+                },
+            },
+            "telemetry": {
+                "total_tokens": self.router.total_tokens,
+                "total_cost_usd": round(self.router.total_cost, 6),
+            },
+            "reviews": [rev.model_dump() for rev in last_reviews],
+            "unresolved_issues": unresolved_issues,
+        }
+
+        try:
+            runs_dir = self.root_dir / ".devagent" / "runs"
+            runs_dir.mkdir(parents=True, exist_ok=True)
+            run_file = runs_dir / f"run_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+            run_file.write_text(json.dumps(run_record, indent=2, ensure_ascii=False), encoding="utf-8")
+            console.print(f"[cyan]📁 Auditoría de ejecución guardada en:[/cyan] [bold]{run_file}[/bold]")
+        except Exception as e:
+            console.print(f"[dim]No se pudo guardar log de auditoría: {e}[/dim]")
+
+        # 9. Print LLM Telemetry
         console.rule("[bold cyan]📊 Telemetría y Consumo[/bold cyan]")
         self.router.print_usage_summary()
 

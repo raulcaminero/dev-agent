@@ -74,3 +74,13 @@ def test_git_manager_secret_leak_blocked(tmp_path):
         committed = gm.commit_all("feat: clean code")
         assert committed is True
 
+
+def test_git_manager_discard_uncommitted_changes(tmp_path):
+    gm = GitManager(project_root=tmp_path)
+    with patch.object(gm, "_run_git") as mock_git:
+        gm.discard_uncommitted_changes()
+        assert mock_git.call_count == 2
+        mock_git.assert_any_call("reset", "--hard", "HEAD")
+        mock_git.assert_any_call("clean", "-fd")
+
+
