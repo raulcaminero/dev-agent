@@ -33,11 +33,12 @@ class LoopConfig(BaseModel):
 
 
 class PRConfig(BaseModel):
-    """Settings for Pull Request creation."""
+    """Settings for Pull Request / Merge Request creation."""
     target_branch: str = "main"
     branch_prefix: str = "ai-dev/"
     draft_on_failure: bool = True
     labels: List[str] = Field(default_factory=lambda: ["ai-dev", "needs-human-review"])
+    platform: Literal["auto", "github", "gitlab"] = "auto"
 
 
 class DevAgentConfig(BaseModel):

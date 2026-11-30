@@ -84,3 +84,49 @@ def test_git_manager_discard_uncommitted_changes(tmp_path):
         mock_git.assert_any_call("clean", "-fd")
 
 
+def test_git_manager_detect_platform(tmp_path):
+    # 1. Explicit platform
+    gm_custom = GitManager(project_root=tmp_path, platform="gitlab")
+    assert gm_custom.detect_platform() == "gitlab"
+
+    # 2. Remote URL matching gitlab
+    gm_auto = GitManager(project_root=tmp_path, platform="auto")
+    with patch.object(gm_auto, "_run_git", return_value="git@gitlab.com:org/repo.git"):
+        assert gm_auto.detect_platform() == "gitlab"
+
+    # 3. Remote URL matching github
+    with patch.object(gm_auto, "_run_git", return_value="https://github.com/org/repo.git"):
+        assert gm_auto.detect_platform() == "github"
+
+
+def test_git_manager_publish_pr_gitlab(tmp_path):
+    gm = GitManager(project_root=tmp_path, platform="gitlab")
+    pr = PRSummary(
+        branch_name="ai-dev/fix-login",
+        title="fix: resolve login bug",
+        body="Body details",
+        is_draft=False,
+    )
+
+    mock_push = MagicMock(returncode=0, stdout="", stderr="")
+    mock_glab_res = MagicMock(returncode=0, stdout="https://gitlab.com/org/repo/-/merge_requests/42", stderr="")
+
+    with patch.object(gm, "_run_git", return_value="origin"), \
+         patch.object(gm, "_run_git_proc", return_value=mock_push) as mock_push_call, \
+         patch("shutil.which", return_value="/usr/bin/glab"), \
+         patch("subprocess.run", return_value=mock_glab_res) as mock_subproc:
+
+        gm.publish_pr(pr)
+        mock_push_call.assert_called_once_with("push", "-u", "origin", "ai-dev/fix-login")
+        assert pr.pr_url == "https://gitlab.com/org/repo/-/merge_requests/42"
+        # Check arguments passed to glab mr create
+        call_args = mock_subproc.call_args[0][0]
+        assert call_args[0] == "glab"
+        assert call_args[1] == "mr"
+        assert call_args[2] == "create"
+        assert "--target-branch" in call_args
+        assert "--source-branch" in call_args
+        assert "--yes" in call_args
+
+
+

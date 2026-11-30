@@ -44,6 +44,7 @@ class LoopEngine:
             self.root_dir,
             target_branch=self.config.pr.target_branch,
             branch_prefix=self.config.pr.branch_prefix,
+            platform=self.config.pr.platform,
         )
 
         # Agent instantiation

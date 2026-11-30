@@ -1,9 +1,10 @@
 from __future__ import annotations
+import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Tuple, Pattern
+from typing import List, Optional, Tuple, Pattern, Literal
 from pydantic import BaseModel
 from rich.console import Console
 
@@ -21,7 +22,7 @@ class PRSummary(BaseModel):
 
 
 class GitManager:
-    """Handles git branching, commits, secret leak scanning, and Pull Request creation via GitHub CLI or local PR files."""
+    """Handles git branching, commits, secret leak scanning, and Pull Request / Merge Request creation via GitHub or GitLab."""
 
     SECRET_PATTERNS: List[Tuple[Pattern[str], str]] = [
         (re.compile(r"sk-[a-zA-Z0-9_-]{20,}"), "OpenAI / Claude Secret Key (sk-...)"),
@@ -30,10 +31,44 @@ class GitManager:
         (re.compile(r"-----BEGIN (?:RSA|EC|OPENSSH|PRIVATE) KEY-----"), "Llave Criptográfica Privada"),
     ]
 
-    def __init__(self, project_root: str | Path, target_branch: str = "main", branch_prefix: str = "ai-dev/"):
+    def __init__(
+        self,
+        project_root: str | Path,
+        target_branch: str = "main",
+        branch_prefix: str = "ai-dev/",
+        platform: str = "auto",
+    ):
         self.project_root = Path(project_root).resolve()
         self.target_branch = target_branch
         self.branch_prefix = branch_prefix
+        self.platform = platform
+
+    def detect_platform(self) -> str:
+        """Detect whether repository is hosted on GitHub or GitLab."""
+        if self.platform in ("github", "gitlab"):
+            return self.platform
+
+        # Check remote URL if origin exists
+        try:
+            origin_url = self._run_git("remote", "get-url", "origin").lower()
+            if "gitlab" in origin_url:
+                return "gitlab"
+            if "github" in origin_url:
+                return "github"
+        except Exception:
+            pass
+
+        # Check environment variables
+        if os.getenv("GITLAB_TOKEN") or os.getenv("CI_SERVER_HOST"):
+            return "gitlab"
+        if os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN"):
+            return "github"
+
+        # Fallback to CLI presence
+        if shutil.which("glab") and not shutil.which("gh"):
+            return "gitlab"
+
+        return "github"
 
     def check_secret_leaks(self) -> List[str]:
         """Inspect staged and unstaged diff to detect accidental secret leakage."""
@@ -201,13 +236,13 @@ class GitManager:
         )
 
     def publish_pr(self, pr: PRSummary) -> None:
-        """Attempt to push branch and publish via GitHub CLI (`gh`), or write local markdown artifact."""
+        """Attempt to push branch and publish via GitHub CLI (`gh`), GitLab CLI (`glab`), or write local markdown artifact."""
         # Always save PR description locally for transparency
         pr_dir = self.project_root / ".devagent"
         pr_dir.mkdir(parents=True, exist_ok=True)
         pr_file = pr_dir / "PULL_REQUEST.md"
         pr_file.write_text(f"Title: {pr.title}\nDraft: {pr.is_draft}\n\n{pr.body}", encoding="utf-8")
-        console.print(f"[cyan]📄 Resumen de PR guardado en:[/cyan] [bold]{pr_file}[/bold]")
+        console.print(f"[cyan]📄 Resumen de PR/MR guardado en:[/cyan] [bold]{pr_file}[/bold]")
 
         # 1. Check for remote repository
         remotes = self._run_git("remote").split()
@@ -220,30 +255,56 @@ class GitManager:
         push_res = self._run_git_proc("push", "-u", "origin", pr.branch_name)
         if push_res.returncode != 0:
             err_msg = push_res.stderr.strip() or push_res.stdout.strip()
-            console.print(f"[yellow]Aviso: No se pudo subir la rama al remoto ({err_msg}). Omitiendo creación de PR en GitHub.[/yellow]")
+            console.print(f"[yellow]Aviso: No se pudo subir la rama al remoto ({err_msg}). Omitiendo creación de PR/MR.[/yellow]")
             return
         console.print(f"[green]✔ Rama {pr.branch_name} subida exitosamente al remoto.[/green]")
 
-        # 3. Create PR via GitHub CLI (`gh`) if installed
-        if shutil.which("gh"):
-            try:
-                cmd = [
-                    "gh", "pr", "create",
-                    "--title", pr.title,
-                    "--body", pr.body,
-                    "--base", self.target_branch,
-                    "--head", pr.branch_name,
-                ]
-                if pr.is_draft:
-                    cmd.append("--draft")
-                res = subprocess.run(cmd, cwd=str(self.project_root), capture_output=True, text=True)
-                if res.returncode == 0:
-                    pr_url = res.stdout.strip()
-                    pr.pr_url = pr_url
-                    console.print(f"[bold green]🚀 Pull Request creado en GitHub:[/bold green] {pr_url}")
-                else:
-                    console.print(f"[yellow]Aviso: No se pudo crear el PR en remoto ({res.stderr.strip()}). Archivo guardado localmente.[/yellow]")
-            except Exception as e:
-                console.print(f"[yellow]Aviso GitHub CLI: {e}[/yellow]")
+        # 3. Create PR/MR via GitHub CLI (`gh`) or GitLab CLI (`glab`)
+        platform = self.detect_platform()
+        if platform == "gitlab":
+            if shutil.which("glab"):
+                try:
+                    cmd = [
+                        "glab", "mr", "create",
+                        "--title", pr.title,
+                        "--description", pr.body,
+                        "--target-branch", self.target_branch,
+                        "--source-branch", pr.branch_name,
+                        "--yes",
+                    ]
+                    if pr.is_draft:
+                        cmd.append("--draft")
+                    res = subprocess.run(cmd, cwd=str(self.project_root), capture_output=True, text=True)
+                    if res.returncode == 0:
+                        mr_url = res.stdout.strip()
+                        pr.pr_url = mr_url
+                        console.print(f"[bold green]🚀 Merge Request creado en GitLab:[/bold green] {mr_url}")
+                    else:
+                        console.print(f"[yellow]Aviso: No se pudo crear el MR en GitLab ({res.stderr.strip()}). Archivo guardado localmente.[/yellow]")
+                except Exception as e:
+                    console.print(f"[yellow]Aviso GitLab CLI: {e}[/yellow]")
+            else:
+                console.print("[dim]GitLab CLI ('glab') no detectado en PATH. Rama subida al remoto para abrir MR desde la web de GitLab.[/dim]")
         else:
-            console.print("[dim]GitHub CLI ('gh') no detectado en PATH. Rama subida al remoto para abrir PR desde la web.[/dim]")
+            if shutil.which("gh"):
+                try:
+                    cmd = [
+                        "gh", "pr", "create",
+                        "--title", pr.title,
+                        "--body", pr.body,
+                        "--base", self.target_branch,
+                        "--head", pr.branch_name,
+                    ]
+                    if pr.is_draft:
+                        cmd.append("--draft")
+                    res = subprocess.run(cmd, cwd=str(self.project_root), capture_output=True, text=True)
+                    if res.returncode == 0:
+                        pr_url = res.stdout.strip()
+                        pr.pr_url = pr_url
+                        console.print(f"[bold green]🚀 Pull Request creado en GitHub:[/bold green] {pr_url}")
+                    else:
+                        console.print(f"[yellow]Aviso: No se pudo crear el PR en remoto ({res.stderr.strip()}). Archivo guardado localmente.[/yellow]")
+                except Exception as e:
+                    console.print(f"[yellow]Aviso GitHub CLI: {e}[/yellow]")
+            else:
+                console.print("[dim]GitHub CLI ('gh') no detectado en PATH. Rama subida al remoto para abrir PR desde la web.[/dim]")

@@ -125,6 +125,7 @@ docker compose run --rm devagent history
 ## 🛡️ Mecanismos de Seguridad y Resiliencia
 
 * **Secret Leak Guard**: Previo al commit o envío del PR, inspecciona el `git diff` buscando claves de API (`sk-...`, `AIza...`, `ghp_...`), llaves privadas `.pem` y archivos `.env` accidentales, bloqueando el commit si detecta una fuga.
+* **Soporte Dual GitHub y GitLab**: Detecta automáticamente si el remoto aloja en GitHub o GitLab (o mediante configuración `pr.platform`), subiendo la rama al remoto y creando Pull Requests con `gh` o Merge Requests con `glab mr create`.
 * **Auto-instalación de Dependencias**: Si el agente añade dependencias a `package.json`, `requirements.txt`, `pyproject.toml`, `go.mod` o `Cargo.toml`, el `QARunner` ejecuta automáticamente la instalación (`npm install`, `pip install`, etc.) antes de correr los tests.
 * **Rollback Inteligente por Regresión**: Si una iteración degrada significativamente la calidad o rompe pruebas que antes funcionaban, restaura el código al checkpoint anterior y exige una solución quirúrgica.
 * **Freno de Presupuesto (`max_cost_usd`)**: Detiene de inmediato el bucle si el gasto acumulado de tokens supera el límite configurado (por defecto `$2.00 USD`).
