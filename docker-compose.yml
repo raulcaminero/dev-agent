@@ -1,0 +1,11 @@
+services:
+  devagent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: devagent:latest
+    env_file:
+      - .env
+    volumes:
+      - .:/repo
+    working_dir: /repo

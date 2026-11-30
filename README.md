@@ -105,6 +105,23 @@ Crea automáticamente `.devagent.yaml` y la carpeta `.skills/`.
 
 ---
 
+## 🐳 Ejecución con Docker
+
+Si prefieres ejecutar el agente en un contenedor aislado con todas las herramientas (Git, Node.js, GitHub CLI, Python 3.12) preinstaladas:
+
+```bash
+# Construir la imagen:
+docker compose build
+
+# Ejecutar el agente sobre el repositorio actual:
+docker compose run --rm devagent run "#42" --interactive
+
+# O consultar historial:
+docker compose run --rm devagent history
+```
+
+---
+
 ## 🛡️ Mecanismos de Seguridad y Resiliencia
 
 * **Secret Leak Guard**: Previo al commit o envío del PR, inspecciona el `git diff` buscando claves de API (`sk-...`, `AIza...`, `ghp_...`), llaves privadas `.pem` y archivos `.env` accidentales, bloqueando el commit si detecta una fuga.
