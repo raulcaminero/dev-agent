@@ -162,5 +162,52 @@ def init(
         console.print(f"[green]✔ Creada carpeta de skills:[/green] {skills_dir}")
 
 
+@app.command()
+def history(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al proyecto"),
+    limit: int = typer.Option(10, "--limit", "-n", help="Número de ejecuciones recientes a mostrar"),
+):
+    """Muestra el historial y telemetría de ejecuciones anteriores."""
+    import json
+    target_path = Path(project_root).resolve()
+    runs_dir = target_path / ".devagent" / "runs"
+
+    if not runs_dir.exists():
+        console.print("[dim]No se encontraron ejecuciones registradas en .devagent/runs/[/dim]")
+        return
+
+    run_files = sorted(runs_dir.glob("run_*.json"), reverse=True)[:limit]
+    if not run_files:
+        console.print("[dim]No hay archivos de ejecución en .devagent/runs/[/dim]")
+        return
+
+    table = Table(title="Historial de Ejecuciones del Dev Agent")
+    table.add_column("Fecha / Hora", style="cyan")
+    table.add_column("Ticket / Tarea", style="white")
+    table.add_column("Estado", justify="center")
+    table.add_column("Iteraciones", justify="center")
+    table.add_column("Duración", justify="right")
+    table.add_column("Tokens", justify="right")
+    table.add_column("Coste USD", justify="right", style="bold yellow")
+
+    for rf in run_files:
+        try:
+            data = json.loads(rf.read_text(encoding="utf-8"))
+            ts = data.get("timestamp", rf.stem).replace("T", " ")[:19]
+            ticket = (data.get("ticket_id") or data.get("ticket_text", "Tarea"))[:35]
+            status = data.get("final_status", "UNKNOWN")
+            status_badge = "[bold green]APPROVED[/bold green]" if status == "APPROVED" else f"[bold yellow]{status}[/bold yellow]"
+            iters = f"{data.get('iterations_run', 1)}/{data.get('max_iterations', 3)}"
+            dur = f"{data.get('duration_seconds', 0):.1f}s"
+            tokens = str(data.get("telemetry", {}).get("total_tokens", 0))
+            cost = f"${data.get('telemetry', {}).get('total_cost_usd', 0.0):.4f}"
+
+            table.add_row(ts, ticket, status_badge, iters, dur, tokens, cost)
+        except Exception:
+            continue
+
+    console.print(table)
+
+
 if __name__ == "__main__":
     app()

@@ -32,3 +32,38 @@ def test_custom_project_skill(tmp_path: Path):
     skill = mgr.get_skill("my_custom_rule")
     assert skill is not None
     assert "Siempre usa nombres en" in skill.content
+
+
+def test_cli_history_empty(tmp_path: Path):
+    from typer.testing import CliRunner
+    from devagent.cli import app
+    runner = CliRunner()
+    result = runner.invoke(app, ["history", "--project", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "No se encontraron ejecuciones registradas" in result.output
+
+
+def test_cli_history_with_runs(tmp_path: Path):
+    import json
+    from typer.testing import CliRunner
+    from devagent.cli import app
+    runs_dir = tmp_path / ".devagent" / "runs"
+    runs_dir.mkdir(parents=True)
+    sample_run = {
+        "ticket_id": "GH-10",
+        "ticket_text": "Implement login",
+        "timestamp": "2026-11-28T12:00:00",
+        "duration_seconds": 15.5,
+        "final_status": "APPROVED",
+        "iterations_run": 1,
+        "max_iterations": 3,
+        "telemetry": {"total_tokens": 1200, "total_cost_usd": 0.005},
+    }
+    (runs_dir / "run_20261128_120000.json").write_text(json.dumps(sample_run), encoding="utf-8")
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["history", "--project", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "GH-10" in result.output
+    assert "APPROVED" in result.output
+

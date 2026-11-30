@@ -128,6 +128,8 @@ class CodeGraph:
             self._parse_python(content, rel_path, meta)
         elif lang in ("typescript", "javascript", "tsx", "jsx"):
             self._parse_ts_js(content, rel_path, meta)
+        elif lang in ("go", "rust", "java", "csharp", "php"):
+            self._parse_multilang_fallback(content, rel_path, meta, lang)
 
         self.files_meta[rel_path] = meta
         self.graph.add_node(rel_path, type="file", language=lang, size=size)
@@ -151,6 +153,15 @@ class CodeGraph:
             ".tsx": "tsx",
             ".js": "javascript",
             ".jsx": "jsx",
+            ".go": "go",
+            ".rs": "rust",
+            ".java": "java",
+            ".cs": "csharp",
+            ".php": "php",
+            ".rb": "ruby",
+            ".c": "c",
+            ".cpp": "cpp",
+            ".cc": "cpp",
             ".json": "json",
             ".md": "markdown",
             ".html": "html",
@@ -215,6 +226,48 @@ class CodeGraph:
         for match in type_pattern.finditer(content):
             kind, name = match.group(1), match.group(2)
             meta.exports.append(SymbolInfo(name=name, kind=kind, file_path=rel_path, signature=f"{kind} {name}"))
+
+    def _parse_multilang_fallback(self, content: str, rel_path: str, meta: FileMetadata, lang: str) -> None:
+        """Lightweight regex-based AST symbol and import extraction for Go, Rust, Java, C#, PHP."""
+        if lang == "go":
+            for m in re.finditer(r"func\s+(?:\([^)]+\)\s+)?([A-Z][A-Za-z0-9_]*)\s*\(([^)]*)\)", content):
+                name, params = m.group(1), m.group(2).strip()
+                meta.exports.append(SymbolInfo(name=name, kind="function", file_path=rel_path, signature=f"func {name}({params})"))
+            for m in re.finditer(r"type\s+([A-Z][A-Za-z0-9_]*)\s+(struct|interface)", content):
+                name, kind = m.group(1), m.group(2)
+                meta.exports.append(SymbolInfo(name=name, kind=kind, file_path=rel_path, signature=f"type {name} {kind}"))
+            for m in re.finditer(r'"([^"]+)"', content[:1000]):
+                if "/" in m.group(1):
+                    meta.imports.append(m.group(1))
+
+        elif lang == "rust":
+            for m in re.finditer(r"pub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(([^)]*)\)", content):
+                name, params = m.group(1), m.group(2).strip()
+                meta.exports.append(SymbolInfo(name=name, kind="function", file_path=rel_path, signature=f"pub fn {name}({params})"))
+            for m in re.finditer(r"pub\s+(struct|enum|trait)\s+([a-zA-Z0-9_]+)", content):
+                kind, name = m.group(1), m.group(2)
+                meta.exports.append(SymbolInfo(name=name, kind=kind, file_path=rel_path, signature=f"pub {kind} {name}"))
+            for m in re.finditer(r"use\s+([^;]+);", content):
+                meta.imports.append(m.group(1).strip())
+
+        elif lang in ("java", "csharp"):
+            for m in re.finditer(r"public\s+(?:static\s+)?(?:final\s+|abstract\s+)?(class|interface|record|enum)\s+([A-Za-z0-9_]+)", content):
+                kind, name = m.group(1), m.group(2)
+                meta.exports.append(SymbolInfo(name=name, kind=kind, file_path=rel_path, signature=f"public {kind} {name}"))
+            for m in re.finditer(r"public\s+(?:static\s+)?(?:async\s+)?(?:[\w<>\[\],?]+\s+)+([A-Za-z0-9_]+)\s*\(([^)]*)\)", content):
+                name, params = m.group(1), m.group(2).strip()
+                if name not in ("if", "for", "while", "switch"):
+                    meta.exports.append(SymbolInfo(name=name, kind="function", file_path=rel_path, signature=f"{name}({params})"))
+            for m in re.finditer(r"(?:import|using)\s+([^;]+);", content):
+                meta.imports.append(m.group(1).strip())
+
+        elif lang == "php":
+            for m in re.finditer(r"(?:abstract\s+|final\s+)?class\s+([A-Za-z0-9_]+)", content):
+                name = m.group(1)
+                meta.exports.append(SymbolInfo(name=name, kind="class", file_path=rel_path, signature=f"class {name}"))
+            for m in re.finditer(r"(?:public\s+)?function\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)", content):
+                name, params = m.group(1), m.group(2).strip()
+                meta.exports.append(SymbolInfo(name=name, kind="function", file_path=rel_path, signature=f"function {name}({params})"))
 
     def _resolve_import_edges(self) -> None:
         """Link files by matching relative or package imports."""

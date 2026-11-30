@@ -60,3 +60,38 @@ def test_codegraph_native_fallback(tmp_path: Path):
     export_names = [s.name for s in meta.exports]
     assert "UserModel" in export_names
     assert "get_user" in export_names
+
+
+def test_codegraph_multilang_fallback(tmp_path: Path):
+    # 1. Go
+    go_file = tmp_path / "service.go"
+    go_file.write_text("package main\n\ntype Database struct {}\nfunc ConnectDb() {}\n", encoding="utf-8")
+
+    # 2. Rust
+    rs_file = tmp_path / "lib.rs"
+    rs_file.write_text("pub struct Server;\npub fn start_server() {}\n", encoding="utf-8")
+
+    # 3. Java
+    java_file = tmp_path / "App.java"
+    java_file.write_text("public class App {\n    public void run() {}\n}\n", encoding="utf-8")
+
+    cg = CodeGraph(tmp_path)
+    cg.scan_and_index(prefer_graphify=False)
+
+    # Check Go symbols
+    assert "service.go" in cg.files_meta
+    go_exports = [s.name for s in cg.files_meta["service.go"].exports]
+    assert "Database" in go_exports
+    assert "ConnectDb" in go_exports
+
+    # Check Rust symbols
+    assert "lib.rs" in cg.files_meta
+    rs_exports = [s.name for s in cg.files_meta["lib.rs"].exports]
+    assert "Server" in rs_exports
+    assert "start_server" in rs_exports
+
+    # Check Java symbols
+    assert "App.java" in cg.files_meta
+    java_exports = [s.name for s in cg.files_meta["App.java"].exports]
+    assert "App" in java_exports
+
