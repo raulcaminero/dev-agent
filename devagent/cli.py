@@ -19,6 +19,7 @@ load_dotenv()
 from devagent.config import DevAgentConfig
 from devagent.core.loop_engine import LoopEngine
 from devagent.core.codegraph import CodeGraph
+from devagent.core.hooks import HookManager
 from devagent.skills.loader import SkillManager
 from devagent.integrations.jira_client import TicketResolver
 
@@ -207,6 +208,49 @@ def history(
             continue
 
     console.print(table)
+
+
+hook_app = typer.Typer(
+    help="Gestiona hooks de Git para escaneo de secretos y validación de sintaxis previa a commits.",
+    no_args_is_help=True,
+)
+app.add_typer(hook_app, name="hook")
+
+
+@hook_app.command("install")
+def hook_install(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al repositorio Git"),
+):
+    """Instala el hook pre-commit de DevAgent en .git/hooks/pre-commit."""
+    mgr = HookManager(project_root)
+    success = mgr.install()
+    if not success:
+        raise typer.Exit(code=1)
+
+
+@hook_app.command("uninstall")
+def hook_uninstall(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al repositorio Git"),
+):
+    """Desinstala el hook pre-commit de DevAgent."""
+    mgr = HookManager(project_root)
+    mgr.uninstall()
+
+
+@hook_app.command("scan")
+def hook_scan(
+    project_root: str = typer.Option(".", "--project", "-p", help="Ruta al repositorio Git"),
+):
+    """Ejecuta los chequeos de pre-commit (secretos y sintaxis) en cambios preparados (staged)."""
+    mgr = HookManager(project_root)
+    success, errors = mgr.scan()
+    if not success:
+        console.print("[bold red]⛔ Pre-commit bloqueado por los siguientes problemas:[/bold red]")
+        for err in errors:
+            console.print(f"  • [red]{err}[/red]")
+        raise typer.Exit(code=1)
+
+    console.print("[bold green]✔ Todos los chequeos de pre-commit pasaron exitosamente (sin secretos ni errores de sintaxis).[/bold green]")
 
 
 if __name__ == "__main__":

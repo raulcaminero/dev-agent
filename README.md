@@ -103,6 +103,19 @@ devagent init --project "../otro-proyecto"
 ```
 Crea automáticamente `.devagent.yaml` y la carpeta `.skills/`.
 
+### 6. Instalar y gestionar Git Pre-Commit Hook
+Protege el repositorio interceptando commits que contengan secretos o errores de sintaxis:
+```bash
+# Instalar el hook en .git/hooks/pre-commit:
+devagent hook install
+
+# Ejecutar manualmente el escáner sobre archivos preparados (staged):
+devagent hook scan
+
+# Desinstalar el hook si ya no se requiere:
+devagent hook uninstall
+```
+
 ---
 
 ## 🐳 Ejecución con Docker
