@@ -1,0 +1,10 @@
+{
+  "id": "e2e_ts_accessible_modal",
+  "description": "TypeScript/TSX UI task: refactor Modal.tsx to be responsive and WCAG accessible",
+  "ticket": "Refactor src/components/Modal.tsx to fix accessibility and responsiveness issues: (1) Replace the fixed w-[900px] h-[700px] container with a responsive Tailwind layout using w-full and a max-w-* class (e.g., max-w-lg) with responsive padding and overflow handling. (2) Add role=\"dialog\" and aria-modal=\"true\" to the dialog container. (3) Replace the clickable <div onClick={onClose}>X</div> with a semantic <button type=\"button\" onClick={onClose} aria-label=\"Close modal\"> with visible hover and focus-visible ring states.",
+  "language": "typescript",
+  "max_iterations": 3,
+  "max_cost_usd": 0.45,
+  "verify_command": "{python} -m pytest test_eval_hidden.py -q",
+  "run_qa_tests": false
+}

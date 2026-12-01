@@ -124,16 +124,20 @@ devagent hook uninstall
 ```
 
 ### 7. Evaluaciones de Agentes (`devagent eval`)
-Mide la precisión real de `PlannerAgent` (File Recall/Precision/F1) y la calibración de `CodeReviewer` / `UIReviewer` (Bug Catch Rate y False Positive Rate) sobre datasets dorados en `evals/datasets/`:
+Mide la precisión real de `PlannerAgent` (File Recall/Precision/F1), la calibración de `CodeReviewer` / `UIReviewer` (Bug Catch Rate y False Positive Rate) sobre `evals/datasets/`, y el **Pass@1 End-to-End** de `LoopEngine` en sandboxes aislados con tests ocultos (`evals/benchmarks/`):
 ```bash
-# Listar todos los casos de evaluación disponibles:
+# Listar todos los casos de evaluación disponibles (componentes + E2E):
 devagent eval list
 
-# Ejecutar la suite completa de componentes (Planner + CodeReviewer + UIReviewer):
+# Fase 1 — Suite de componentes (Planner + CodeReviewer + UIReviewer):
 devagent eval run --suite component --max-cost 1.0
 
-# Ejecutar solo una suite o probar otro modelo:
-devagent eval run --suite code_reviewer --tier2-model gpt-4o-mini
+# Fase 2 — Benchmarks End-to-End en sandbox Git aislado (Pass@1 con tests ocultos):
+devagent eval run --suite e2e --max-cost 2.0
+devagent eval run --suite e2e --case py_bugfix_discount
+
+# Ejecutar todas las suites juntas o probar otro modelo:
+devagent eval run --suite all --tier1-model claude-3-5-sonnet --tier2-model gpt-4o-mini
 
 # Comparar dos reportes para detectar regresiones o mejoras:
 devagent eval compare evals/results/baseline.json evals/results/latest.json

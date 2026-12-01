@@ -6,8 +6,19 @@ import pytest
 from devagent.agents.planner import PlanOutput
 from devagent.agents.reviewers import ReviewResult
 from devagent.core.llm_router import LLMResponse, ModelTier
-from devagent.evals.schemas import CaseEvalResult, EvalReport, PlannerEvalCase, ReviewerEvalCase
-from devagent.evals.graders import compute_suite_summary, grade_planner_output, grade_reviewer_output
+from devagent.evals.schemas import (
+    CaseEvalResult,
+    E2EBenchmarkCase,
+    EvalReport,
+    PlannerEvalCase,
+    ReviewerEvalCase,
+)
+from devagent.evals.graders import (
+    compute_suite_summary,
+    grade_e2e_result,
+    grade_planner_output,
+    grade_reviewer_output,
+)
 from devagent.evals.runner import EvalRunner, compare_reports
 
 
@@ -248,3 +259,136 @@ def test_eval_runner_mocked_and_comparison(tmp_path: Path):
     assert diff.pass_rate_delta == -0.5
     assert len(diff.regressions) == 1
     assert "mock_plan_1" in diff.regressions[0]
+
+
+def test_e2e_benchmarks_load_and_fail_before_fix(tmp_path: Path):
+    """Every E2E benchmark must load cleanly and FAIL its hidden tests on the unmodified starter repo."""
+    import shutil
+
+    runner = EvalRunner()
+    benchmarks = runner.load_e2e_benchmarks()
+    assert len(benchmarks) >= 5
+
+    ids = [b.id for b in benchmarks]
+    assert len(ids) == len(set(ids))
+
+    for bench in benchmarks:
+        bench_dir = Path(bench.benchmark_dir)
+        assert (bench_dir / "repo").exists()
+        assert (bench_dir / "hidden").exists()
+
+        sandbox = tmp_path / bench.id
+        shutil.copytree(bench_dir / "repo", sandbox)
+        for item in (bench_dir / "hidden").rglob("*"):
+            if item.is_file():
+                dest = sandbox / item.relative_to(bench_dir / "hidden")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, dest)
+
+        passed, out = EvalRunner.run_verify_command(sandbox, bench.verify_command)
+        assert passed is False, f"Benchmark {bench.id} unexpectedly passed BEFORE any fix! Output:\n{out}"
+
+
+def test_grade_e2e_result_and_summary():
+    case = E2EBenchmarkCase(id="e2e_1", description="Test", ticket="Fix X")
+
+    passed, score, metrics, _ = grade_e2e_result(
+        case=case,
+        hidden_tests_passed=True,
+        verify_output="2 passed in 0.1s",
+        agent_approved=True,
+        iterations_run=1,
+        patch_apply_errors=0,
+        rollbacks_count=0,
+    )
+    assert passed is True
+    assert score == 1.0
+    assert metrics["first_try_patch_success"] is True
+    assert metrics["verdict_aligned"] is True
+
+    # Resolved on 2nd iteration with 1 patch error
+    passed2, score2, metrics2, _ = grade_e2e_result(
+        case=case,
+        hidden_tests_passed=True,
+        verify_output="2 passed",
+        agent_approved=True,
+        iterations_run=2,
+        patch_apply_errors=1,
+        rollbacks_count=0,
+    )
+    assert passed2 is True
+    assert 0.8 <= score2 < 1.0
+    assert metrics2["first_try_patch_success"] is False
+
+    # Failed hidden tests
+    passed3, score3, metrics3, _ = grade_e2e_result(
+        case=case,
+        hidden_tests_passed=False,
+        verify_output="1 failed",
+        agent_approved=True,
+        iterations_run=1,
+    )
+    assert passed3 is False
+    assert score3 == 0.0
+    assert metrics3["verdict_aligned"] is False
+
+    summary = compute_suite_summary([
+        CaseEvalResult(case_id="e1", suite="e2e", passed=passed, score=score, metrics=metrics),
+        CaseEvalResult(case_id="e2", suite="e2e", passed=passed3, score=score3, metrics=metrics3),
+    ])
+    assert summary["e2e_resolved_rate_pass_at_1"] == 0.5
+    assert summary["e2e_self_approval_alignment"] == 0.5
+
+
+def test_eval_runner_e2e_sandbox_with_mocked_loop(tmp_path: Path):
+    """Verify EvalRunner runs LoopEngine in isolated temp sandbox, injects hidden tests after, and passes."""
+    runner = EvalRunner()
+
+    async def fake_execute(self, ticket_text, ticket_id=None, interactive=False, prefer_graphify=True):
+        # Verify hidden test is NOT visible to the agent during LoopEngine.execute!
+        assert not (self.root_dir / "test_eval_hidden.py").exists()
+
+        # Apply the real fix to billing/pricing.py inside the sandbox
+        pricing = self.root_dir / "billing" / "pricing.py"
+        pricing.write_text(
+            "def apply_discount(total: float, percent: float) -> float:\n"
+            "    if total < 0 or percent < 0 or percent > 100:\n"
+            "        raise ValueError('invalid input')\n"
+            "    return round(total - (total * (percent / 100.0)), 2)\n\n"
+            "def format_price(amount: float) -> str:\n"
+            "    return f'${amount:.2f}'\n",
+            encoding="utf-8",
+        )
+        self.router.total_tokens = 320
+        self.router.total_cost = 0.002
+        self.last_run_record = {
+            "iterations_run": 1,
+            "patch_apply_errors_count": 0,
+            "rollbacks_count": 0,
+        }
+        return True
+
+    async def _run():
+        with patch("devagent.evals.runner.LoopEngine.execute", new=fake_execute):
+            return await runner.run(
+                suite="e2e",
+                case_filter="py_bugfix_discount",
+                save_report=True,
+                output_path=tmp_path / "e2e_report.json",
+            )
+
+    coro = _run()
+    try:
+        while True:
+            coro.send(None)
+    except StopIteration as stop:
+        report, saved_path = stop.value
+
+    assert report.total_cases == 1
+    assert report.passed_cases == 1
+    assert report.pass_rate == 1.0
+    assert report.results[0].case_id == "e2e_py_bugfix_discount"
+    assert report.results[0].score == 1.0
+    assert report.summary_metrics["e2e_resolved_rate_pass_at_1"] == 1.0
+    assert saved_path is not None and saved_path.exists()
+

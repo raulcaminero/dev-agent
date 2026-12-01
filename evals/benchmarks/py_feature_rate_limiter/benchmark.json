@@ -1,0 +1,11 @@
+{
+  "id": "e2e_py_feature_rate_limiter",
+  "description": "Python feature: implement sliding-window RateLimiter with injectable clock",
+  "ticket": "Implement a sliding-window RateLimiter class in services/rate_limiter.py. Constructor: RateLimiter(max_requests: int, window_seconds: float, time_fn=time.monotonic). Methods: allow(client_id: str) -> bool (records a request timestamp and returns True if the client has made fewer than max_requests within the last window_seconds, otherwise returns False without recording), and remaining(client_id: str) -> int (returns how many requests the client can still make in the current window). Validate max_requests > 0 and window_seconds > 0 (raise ValueError otherwise).",
+  "language": "python",
+  "max_iterations": 3,
+  "max_cost_usd": 0.45,
+  "test_command": "{python} -m pytest test_rate_limiter.py -q",
+  "verify_command": "{python} -m pytest test_eval_hidden.py -q",
+  "run_qa_tests": true
+}

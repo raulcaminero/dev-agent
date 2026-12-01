@@ -1,0 +1,11 @@
+{
+  "id": "e2e_py_multifile_auth_expiry",
+  "description": "Multi-file Python refactor: add token expiry checking across security/tokens.py and middleware/auth.py",
+  "ticket": "Update token authentication across two files: (1) In security/tokens.py, update parse_token(token: str, now: float | None = None) -> dict so tokens have format 'tok:<user_id>:<exp_unix_ts>' (float/int). Raise ValueError('invalid token') if malformed, and raise TokenExpiredError('token expired') (define class TokenExpiredError(Exception)) if exp_ts <= current_time (where current_time = now if now is not None else time.time()). Also update create_token(user_id: str, exp_ts: float) -> str to return f'tok:{user_id}:{int(exp_ts)}'. (2) In middleware/auth.py, update authorize(headers: dict, now: float | None = None) -> int so it strips optional 'Bearer ' prefix from headers.get('Authorization', ''), calls parse_token(token, now=now), returns 200 if valid, returns 401 if TokenExpiredError is raised, and returns 403 if ValueError is raised.",
+  "language": "python",
+  "max_iterations": 3,
+  "max_cost_usd": 0.50,
+  "test_command": "{python} -m pytest test_auth.py -q",
+  "verify_command": "{python} -m pytest test_eval_hidden.py -q",
+  "run_qa_tests": true
+}

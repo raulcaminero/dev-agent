@@ -1,0 +1,11 @@
+{
+  "id": "e2e_py_csv_rfc_escaping",
+  "description": "Python bugfix: fix CSV escaping for commas, quotes, and newlines in reports/csv_exporter.py",
+  "ticket": "Bug in reports/csv_exporter.py: export_rows joins cells naively with ','.join(), breaking CSV output whenever fields contain commas, double quotes, or embedded newlines. Refactor export_rows(headers: list[str], rows: list[list[object]]) -> str to use Python's stdlib csv.writer with io.StringIO so all special characters are RFC 4180 escaped and None values render as empty strings.",
+  "language": "python",
+  "max_iterations": 3,
+  "max_cost_usd": 0.40,
+  "test_command": "{python} -m pytest test_exporter.py -q",
+  "verify_command": "{python} -m pytest test_eval_hidden.py -q",
+  "run_qa_tests": true
+}

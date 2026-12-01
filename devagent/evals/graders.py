@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Set, Tuple
 
 from devagent.agents.planner import PlanOutput
 from devagent.agents.reviewers import ReviewResult
-from devagent.evals.schemas import CaseEvalResult, PlannerEvalCase, ReviewerEvalCase
+from devagent.evals.schemas import CaseEvalResult, E2EBenchmarkCase, PlannerEvalCase, ReviewerEvalCase
 
 
 def _normalize_path(path: str) -> str:
@@ -198,6 +198,68 @@ def grade_reviewer_output(
     return passed, score, metrics, "; ".join(notes)
 
 
+def grade_e2e_result(
+    case: E2EBenchmarkCase,
+    hidden_tests_passed: bool,
+    verify_output: str,
+    agent_approved: bool,
+    iterations_run: int = 1,
+    patch_apply_errors: int = 0,
+    rollbacks_count: int = 0,
+) -> Tuple[bool, float, Dict[str, Any], str]:
+    """
+    Deterministically grade an end-to-end LoopEngine sandbox run using hidden tests.
+
+    Primary truth signal is whether hidden acceptance tests pass (`Pass@1`).
+    Penalizes score slightly for extra iterations, patch failures, or rollbacks
+    while keeping `passed == hidden_tests_passed`.
+    """
+    passed = bool(hidden_tests_passed)
+    first_try_patch = patch_apply_errors == 0
+
+    if not passed:
+        score = 0.0
+    else:
+        score = 1.0
+        if iterations_run > 1:
+            score -= min(0.15, 0.05 * (iterations_run - 1))
+        if patch_apply_errors > 0:
+            score -= min(0.10, 0.05 * patch_apply_errors)
+        if rollbacks_count > 0:
+            score -= min(0.10, 0.05 * rollbacks_count)
+        score = round(max(0.5, score), 4)
+
+    verdict_aligned = agent_approved == passed
+
+    last_line = ""
+    output_lines = [ln.strip() for ln in verify_output.splitlines() if ln.strip()]
+    if output_lines:
+        last_line = output_lines[-1][:120]
+
+    details = (
+        f"HiddenTests={'PASS' if passed else 'FAIL'} | "
+        f"Agent={'APPROVED' if agent_approved else 'BLOCKED'} | "
+        f"Iters={iterations_run} | PatchErrs={patch_apply_errors}"
+    )
+    if not passed and last_line:
+        details += f" | {last_line}"
+
+    metrics = {
+        "resolved": passed,
+        "hidden_tests_passed": passed,
+        "agent_approved": agent_approved,
+        "verdict_aligned": verdict_aligned,
+        "iterations_run": iterations_run,
+        "max_iterations": case.max_iterations,
+        "patch_apply_errors": patch_apply_errors,
+        "first_try_patch_success": first_try_patch,
+        "rollbacks_count": rollbacks_count,
+        "verify_output_tail": "\n".join(output_lines[-8:]),
+    }
+
+    return passed, score, metrics, details
+
+
 def compute_suite_summary(results: List[CaseEvalResult]) -> Dict[str, Any]:
     """Compute aggregate quality metrics across planner and reviewer eval results."""
     summary: Dict[str, Any] = {}
@@ -234,5 +296,19 @@ def compute_suite_summary(results: List[CaseEvalResult]) -> Dict[str, Any]:
         summary[f"{rev_suite}_bug_catch_rate"] = bug_catch_rate
         summary[f"{rev_suite}_false_positive_rate"] = false_positive_rate
         summary[f"{rev_suite}_confusion"] = {"TP": tp, "TN": tn, "FP": fp, "FN": fn}
+
+    e2e_results = [r for r in results if r.suite == "e2e" and not r.error]
+    if e2e_results:
+        resolved = sum(1 for r in e2e_results if r.metrics.get("resolved"))
+        first_try_patches = sum(1 for r in e2e_results if r.metrics.get("first_try_patch_success"))
+        aligned = sum(1 for r in e2e_results if r.metrics.get("verdict_aligned"))
+        avg_iters = sum(r.metrics.get("iterations_run", 0) for r in e2e_results) / len(e2e_results)
+        total_rollbacks = sum(r.metrics.get("rollbacks_count", 0) for r in e2e_results)
+
+        summary["e2e_resolved_rate_pass_at_1"] = round(resolved / len(e2e_results), 4)
+        summary["e2e_first_try_patch_rate"] = round(first_try_patches / len(e2e_results), 4)
+        summary["e2e_avg_iterations"] = round(avg_iters, 2)
+        summary["e2e_total_rollbacks"] = total_rollbacks
+        summary["e2e_self_approval_alignment"] = round(aligned / len(e2e_results), 4)
 
     return summary

@@ -287,7 +287,7 @@ def eval_run(
         "component",
         "--suite",
         "-s",
-        help="Suite a ejecutar: component (todas), planner, code_reviewer o ui_reviewer",
+        help="Suite a ejecutar: component, planner, code_reviewer, ui_reviewer, e2e o all",
     ),
     case: Optional[str] = typer.Option(None, "--case", "-k", help="Filtro por subcadena del Case ID o descripción"),
     tier1_model: Optional[str] = typer.Option(None, "--tier1-model", help="Sobrescribir modelo Tier 1 (Planner)"),

@@ -37,6 +37,24 @@ class ReviewerEvalCase(BaseModel):
     skills_prompt: str = ""
 
 
+class E2EBenchmarkCase(BaseModel):
+    """End-to-end sandbox benchmark task (mini SWE-bench style)."""
+
+    id: str
+    description: str
+    ticket: str
+    language: Optional[str] = "python"
+    max_iterations: int = 3
+    max_cost_usd: float = 0.50
+    test_command: Optional[str] = None
+    verify_command: str = "{python} -m pytest test_eval_hidden.py -q"
+    run_qa_tests: bool = True
+    benchmark_dir: Optional[str] = Field(
+        default=None,
+        description="Filesystem path to the benchmark folder containing repo/ and hidden/",
+    )
+
+
 class CaseEvalResult(BaseModel):
     """Result for a single evaluated case."""
 

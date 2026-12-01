@@ -59,8 +59,15 @@ class LoopEngine:
             custom_lint_cmd=self.config.loop.lint_command,
             language=self.config.language,
         )
+        self.last_run_record: Optional[dict] = None
 
-    async def execute(self, ticket_text: str, ticket_id: Optional[str] = None, interactive: bool = False) -> bool:
+    async def execute(
+        self,
+        ticket_text: str,
+        ticket_id: Optional[str] = None,
+        interactive: bool = False,
+        prefer_graphify: bool = True,
+    ) -> bool:
         """Run the end-to-end development loop."""
         start_time = time.time()
         console.rule("[bold cyan]🤖 Iniciando Project Dev Agent[/bold cyan]")
@@ -68,7 +75,7 @@ class LoopEngine:
 
         # 1. Index codebase with CodeGraph (AST & Token optimization)
         with console.status("[bold green]Indexando el repositorio con CodeGraph (AST & Dependencias)..."):
-            self.graph.scan_and_index()
+            self.graph.scan_and_index(prefer_graphify=prefer_graphify)
         console.print(f"[green]✔ Repositorio indexado:[/green] {len(self.graph.files_meta)} archivos en el grafo.")
 
         # 2. Prepare active skills prompt
@@ -107,6 +114,8 @@ class LoopEngine:
         prev_qa_passed = False
         last_reviews: List[ReviewResult] = []
         unresolved_issues: List[str] = []
+        patch_apply_errors_count = 0
+        rollbacks_count = 0
 
         try:
             while iteration < max_iter and not passed:
@@ -132,6 +141,7 @@ class LoopEngine:
                     for syn_err in dev_res.syntax_errors:
                         console.print(f"[yellow]⚠️ Sintaxis persistente:[/yellow] {syn_err}")
                 if dev_res.apply_errors:
+                    patch_apply_errors_count += len(dev_res.apply_errors)
                     for app_err in dev_res.apply_errors:
                         console.print(f"[bold red]❌ Error al escribir/parchear archivo:[/bold red] {app_err}")
 
@@ -203,6 +213,7 @@ class LoopEngine:
                     )
 
                     if is_regression:
+                        rollbacks_count += 1
                         console.print(
                             f"[bold yellow]⏪ Regresión detectada (Puntaje cayó de {best_score} a {current_score}). "
                             "Restaurando código al checkpoint anterior...[/bold yellow]"
@@ -254,6 +265,8 @@ class LoopEngine:
             "final_status": "APPROVED" if passed else "BLOCKED",
             "iterations_run": iteration,
             "max_iterations": max_iter,
+            "patch_apply_errors_count": patch_apply_errors_count,
+            "rollbacks_count": rollbacks_count,
             "models": {
                 "planner": self.config.models.planner_model,
                 "developer": self.config.models.developer_model,
@@ -269,6 +282,7 @@ class LoopEngine:
             "reviews": [rev.model_dump() for rev in last_reviews],
             "unresolved_issues": unresolved_issues,
         }
+        self.last_run_record = run_record
 
         try:
             runs_dir = self.root_dir / ".devagent" / "runs"

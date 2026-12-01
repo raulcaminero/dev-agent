@@ -1,0 +1,11 @@
+{
+  "id": "e2e_py_bugfix_discount",
+  "description": "Python bugfix: fix inverted discount math and input validation in billing/pricing.py",
+  "ticket": "Bug in billing/pricing.py: apply_discount currently adds the discount percentage instead of subtracting it, and does not validate negative totals or percentages outside [0, 100]. Fix apply_discount(total: float, percent: float) -> float so it raises ValueError if total < 0 or percent < 0 or percent > 100, and returns round(total - total * (percent / 100.0), 2). Keep existing tests passing.",
+  "language": "python",
+  "max_iterations": 3,
+  "max_cost_usd": 0.40,
+  "test_command": "{python} -m pytest test_pricing.py -q",
+  "verify_command": "{python} -m pytest test_eval_hidden.py -q",
+  "run_qa_tests": true
+}

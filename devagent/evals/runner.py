@@ -1,5 +1,9 @@
 from __future__ import annotations
 import json
+import os
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -11,25 +15,28 @@ from rich.table import Table
 from devagent.config import DevAgentConfig
 from devagent.core.codegraph import CodeGraph
 from devagent.core.llm_router import BudgetExceededError, LLMRouter
+from devagent.core.loop_engine import LoopEngine
 from devagent.agents.planner import PlannerAgent
 from devagent.agents.reviewers.code_reviewer import CodeReviewer
 from devagent.agents.reviewers.ui_reviewer import UIReviewer
 from devagent.evals.schemas import (
     CaseEvalResult,
     ComparisonSummary,
+    E2EBenchmarkCase,
     EvalReport,
     PlannerEvalCase,
     ReviewerEvalCase,
 )
 from devagent.evals.graders import (
     compute_suite_summary,
+    grade_e2e_result,
     grade_planner_output,
     grade_reviewer_output,
 )
 
 console = Console()
 
-VALID_SUITES = ("component", "planner", "code_reviewer", "ui_reviewer")
+VALID_SUITES = ("component", "planner", "code_reviewer", "ui_reviewer", "e2e", "all")
 
 
 def get_default_evals_dir() -> Path:
@@ -54,6 +61,7 @@ class EvalRunner:
     ):
         self.evals_dir = Path(evals_dir) if evals_dir else get_default_evals_dir()
         self.datasets_dir = self.evals_dir / "datasets"
+        self.benchmarks_dir = self.evals_dir / "benchmarks"
         self.results_dir = self.evals_dir / "results"
 
         self.config = config or DevAgentConfig()
@@ -87,8 +95,19 @@ class EvalRunner:
         raw = json.loads(path.read_text(encoding="utf-8"))
         return [ReviewerEvalCase(**item) for item in raw]
 
+    def load_e2e_benchmarks(self) -> List[E2EBenchmarkCase]:
+        """Discover all E2E sandbox benchmarks under evals/benchmarks/*/benchmark.json."""
+        if not self.benchmarks_dir.exists():
+            return []
+        cases: List[E2EBenchmarkCase] = []
+        for meta_file in sorted(self.benchmarks_dir.glob("*/benchmark.json")):
+            raw = json.loads(meta_file.read_text(encoding="utf-8"))
+            raw["benchmark_dir"] = str(meta_file.parent.resolve())
+            cases.append(E2EBenchmarkCase(**raw))
+        return cases
+
     def list_all_cases(self) -> List[Tuple[str, str, str]]:
-        """Return list of (suite, case_id, description) tuples for all available datasets."""
+        """Return list of (suite, case_id, description) tuples for all available datasets & benchmarks."""
         items: List[Tuple[str, str, str]] = []
         for c in self.load_planner_cases():
             items.append(("planner", c.id, c.description))
@@ -96,6 +115,8 @@ class EvalRunner:
             items.append(("code_reviewer", c.id, c.description))
         for c in self.load_reviewer_cases("ui"):
             items.append(("ui_reviewer", c.id, c.description))
+        for c in self.load_e2e_benchmarks():
+            items.append(("e2e", c.id, c.description))
         return items
 
     async def _run_planner_case(self, case: PlannerEvalCase) -> CaseEvalResult:
@@ -175,6 +196,150 @@ class EvalRunner:
             error=err,
         )
 
+    @staticmethod
+    def _init_sandbox_git(sandbox_root: Path) -> None:
+        """Initialize an isolated local Git repository with an initial commit."""
+        cmds = [
+            ["git", "init"],
+            ["git", "config", "user.email", "eval@devagent.local"],
+            ["git", "config", "user.name", "DevAgent Eval"],
+            ["git", "add", "-A"],
+            ["git", "commit", "-m", "chore: initial benchmark snapshot"],
+        ]
+        for cmd in cmds:
+            subprocess.run(cmd, cwd=str(sandbox_root), capture_output=True, text=True, check=False)
+
+    @staticmethod
+    def run_verify_command(sandbox_root: Path, verify_command: str, timeout: int = 60) -> Tuple[bool, str]:
+        """Run a benchmark's hidden verification command inside the sandbox."""
+        py_exe = f'"{sys.executable}"'
+        resolved_cmd = verify_command.replace("{python}", py_exe)
+
+        env = os.environ.copy()
+        repo_pkg_root = str(Path(__file__).resolve().parents[2])
+        existing_pp = env.get("PYTHONPATH", "")
+        pp_parts = [str(sandbox_root), repo_pkg_root]
+        if existing_pp:
+            pp_parts.append(existing_pp)
+        env["PYTHONPATH"] = os.pathsep.join(pp_parts)
+
+        try:
+            proc = subprocess.run(
+                resolved_cmd,
+                shell=True,
+                cwd=str(sandbox_root),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            return proc.returncode == 0, combined
+        except subprocess.TimeoutExpired:
+            return False, f"Verification timed out after {timeout}s"
+        except Exception as exc:
+            return False, f"Verification execution error: {exc}"
+
+    async def _run_e2e_benchmark(self, case: E2EBenchmarkCase) -> CaseEvalResult:
+        """Execute full LoopEngine inside an isolated temp Git sandbox and verify with hidden tests."""
+        t0 = time.perf_counter()
+        if not case.benchmark_dir:
+            return CaseEvalResult(
+                case_id=case.id,
+                suite="e2e",
+                passed=False,
+                score=0.0,
+                details="Missing benchmark_dir",
+                error="Missing benchmark_dir",
+            )
+
+        bench_path = Path(case.benchmark_dir)
+        repo_src = bench_path / "repo"
+        hidden_src = bench_path / "hidden"
+
+        remaining_budget = max(0.0, self.config.loop.max_cost_usd - self.router.total_cost)
+        if remaining_budget <= 0.0:
+            raise BudgetExceededError("Eval run budget already exhausted before starting E2E benchmark.")
+
+        task_budget = min(case.max_cost_usd, remaining_budget)
+        tokens_used = 0
+        cost_used = 0.0
+
+        try:
+            with tempfile.TemporaryDirectory(prefix=f"devagent_e2e_{case.id}_") as tmp:
+                sandbox_root = Path(tmp) / "workspace"
+                shutil.copytree(repo_src, sandbox_root)
+                self._init_sandbox_git(sandbox_root)
+
+                task_cfg = self.config.model_copy(deep=True)
+                task_cfg.project_name = case.id
+                task_cfg.project_root = str(sandbox_root)
+                task_cfg.language = case.language
+                task_cfg.loop.max_iterations = case.max_iterations
+                task_cfg.loop.max_cost_usd = task_budget
+                task_cfg.loop.run_qa_tests = case.run_qa_tests
+                if case.test_command:
+                    task_cfg.loop.test_command = case.test_command.replace("{python}", f'"{sys.executable}"')
+
+                engine = LoopEngine(config=task_cfg, project_root=sandbox_root)
+                agent_approved = await engine.execute(
+                    ticket_text=case.ticket,
+                    ticket_id=case.id,
+                    interactive=False,
+                    prefer_graphify=False,
+                )
+
+                tokens_used = engine.router.total_tokens
+                cost_used = engine.router.total_cost
+                self.router.total_tokens += tokens_used
+                self.router.total_cost += cost_used
+
+                rec = engine.last_run_record or {}
+                iterations_run = int(rec.get("iterations_run", 1))
+                patch_errors = int(rec.get("patch_apply_errors_count", 0))
+                rollbacks = int(rec.get("rollbacks_count", 0))
+
+                # Inject hidden verification files ONLY AFTER LoopEngine finishes
+                if hidden_src.exists():
+                    for item in hidden_src.rglob("*"):
+                        if item.is_file():
+                            rel = item.relative_to(hidden_src)
+                            dest = sandbox_root / rel
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(item, dest)
+
+                hidden_passed, verify_out = self.run_verify_command(sandbox_root, case.verify_command)
+
+            passed, score, metrics, details = grade_e2e_result(
+                case=case,
+                hidden_tests_passed=hidden_passed,
+                verify_output=verify_out,
+                agent_approved=agent_approved,
+                iterations_run=iterations_run,
+                patch_apply_errors=patch_errors,
+                rollbacks_count=rollbacks,
+            )
+            err = None
+        except BudgetExceededError:
+            raise
+        except Exception as exc:
+            passed, score, metrics, details = False, 0.0, {}, f"Exception: {exc}"
+            err = str(exc)
+
+        latency = round(time.perf_counter() - t0, 2)
+        return CaseEvalResult(
+            case_id=case.id,
+            suite="e2e",
+            passed=passed,
+            score=score,
+            metrics=metrics,
+            details=details,
+            tokens=tokens_used,
+            cost_usd=round(cost_used, 6),
+            latency_sec=latency,
+            error=err,
+        )
+
     async def run(
         self,
         suite: str = "component",
@@ -189,9 +354,12 @@ class EvalRunner:
         results: List[CaseEvalResult] = []
         filter_lc = case_filter.lower() if case_filter else None
 
-        suites_to_run = (
-            ["planner", "code_reviewer", "ui_reviewer"] if suite == "component" else [suite]
-        )
+        if suite == "component":
+            suites_to_run = ["planner", "code_reviewer", "ui_reviewer"]
+        elif suite == "all":
+            suites_to_run = ["planner", "code_reviewer", "ui_reviewer", "e2e"]
+        else:
+            suites_to_run = [suite]
 
         budget_halted = False
         for current_suite in suites_to_run:
@@ -205,6 +373,18 @@ class EvalRunner:
                 for case in cases:
                     try:
                         res = await self._run_planner_case(case)
+                        results.append(res)
+                    except BudgetExceededError as e:
+                        console.print(f"[bold red]⛔ Presupuesto de eval excedido:[/bold red] {e}")
+                        budget_halted = True
+                        break
+            elif current_suite == "e2e":
+                cases = self.load_e2e_benchmarks()
+                if filter_lc:
+                    cases = [c for c in cases if filter_lc in c.id.lower() or filter_lc in c.description.lower()]
+                for case in cases:
+                    try:
+                        res = await self._run_e2e_benchmark(case)
                         results.append(res)
                     except BudgetExceededError as e:
                         console.print(f"[bold red]⛔ Presupuesto de eval excedido:[/bold red] {e}")
