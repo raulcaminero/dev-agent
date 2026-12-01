@@ -10,9 +10,9 @@ Agente autónomo de desarrollo de software para convertir tickets (Jira, texto l
    - **Tier 1 (Alto Razonamiento)**: `gemini-1.5-pro`, `claude-3-5-sonnet` o `gpt-4o` para planificación y desarrollo de lógica compleja.
    - **Tier 2 (Económico y Veloz)**: `gemini-1.5-flash`, `claude-3-5-haiku` o `gpt-4o-mini` para triage de tickets, extracción de grafo y revisiones.
 
-2. **CodeGraph (Graphify Engine en Python)**:
-   - Indexa el repositorio mediante análisis AST y resolución de dependencias/imports.
-   - Extrae el subgrafo específico de archivos y símbolos necesarios para la tarea, ahorrando hasta un 80% de tokens de contexto.
+2. **CodeGraph (Graphify Engine + Fallback Multilenguaje)**:
+   - Indexa el repositorio mediante análisis AST (Tree-sitter vía `graphifyy`) con fallback nativo para Python, TypeScript/JavaScript, Go, Rust, Java, C# y PHP.
+   - Inyecta el vecindario de 1-hop (firmas y símbolos exportados relacionados), ahorrando hasta un 80% de tokens de contexto.
 
 3. **Tríada de Revisores Imparciales en Paralelo (`asyncio.gather`)**:
    - Los revisores **no ven las justificaciones del coder**, evaluando únicamente el requerimiento original, criterios de aceptación y el `git diff`.
@@ -35,14 +35,18 @@ Agente autónomo de desarrollo de software para convertir tickets (Jira, texto l
 
 ```bash
 # 1. Clonar y acceder
-cd c:\Users\raulc\Documents\Repositories\dev-agent
+git clone https://github.com/raulcaminero/dev-agent.git
+cd dev-agent
 
 # 2. Crear y activar entorno virtual
 python -m venv .venv
+# En Windows (PowerShell):
 .\.venv\Scripts\Activate.ps1
+# En Linux / macOS:
+# source .venv/bin/activate
 
 # 3. Instalar dependencias en modo editable
-pip install -e .
+pip install -e ".[dev]"
 
 # 4. Configurar variables de entorno
 cp .env.example .env
@@ -51,7 +55,7 @@ cp .env.example .env
 Configura tus claves en `.env`:
 ```ini
 GEMINI_API_KEY=tu_api_key_aqui
-# Opcional: ANTHROPIC_API_KEY, OPENAI_API_KEY, JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN
+# Opcional: ANTHROPIC_API_KEY, OPENAI_API_KEY, JIRA_URL, JIRA_EMAIL, JIRA_API_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN
 ```
 
 ---
@@ -72,6 +76,9 @@ devagent run "https://github.com/org/repo/issues/105"
 
 # Modo Interactivo (pausa para confirmar el plan antes de escribir código):
 devagent run "#42" --project "../portafolio" --interactive
+
+# Especificar lenguaje objetivo (auto-detectado por defecto):
+devagent run "#42" --project "../mi-api" --language go
 ```
 
 ### 2. Inspeccionar el Grafo de Código de cualquier proyecto
@@ -145,8 +152,15 @@ docker compose run --rm devagent history
 
 ---
 
-## 🧪 Ejecutar Tests del Agente
+## 🧪 Tests y CI (GitHub Actions)
 
+El repositorio incluye un flujo de CI en [`.github/workflows/ci.yml`](.github/workflows/ci.yml) que ejecuta la suite de pruebas en Python 3.10, 3.11 y 3.12 en cada push o PR hacia `main` y `develop`.
+
+Para ejecutar los tests localmente:
 ```bash
 pytest
 ```
+
+### Flujo de Ramas
+* `main`: Rama estable lista para producción.
+* `develop`: Rama principal de integración y desarrollo activo.
