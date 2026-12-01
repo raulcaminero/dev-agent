@@ -1,0 +1,65 @@
+[
+  {
+    "id": "planner_py_discount_bug",
+    "description": "Python pricing service bugfix: localize billing/pricing.py without touching unrelated auth files",
+    "ticket": "Bug: calculate_discount in the pricing service throws ZeroDivisionError when cart total is 0 and allows negative discount percentages. Fix calculate_discount to validate inputs and return 0.0 for empty carts.",
+    "repo_files": {
+      "src/billing/pricing.py": "def calculate_discount(total: float, percent: float) -> float:\n    return total - (total * (percent / 100.0))\n\ndef format_currency(amount: float) -> str:\n    return f'${amount:.2f}'\n",
+      "src/auth/login.py": "def authenticate(user: str, password: str) -> bool:\n    return bool(user and password)\n",
+      "src/utils/logger.py": "def log_info(msg: str) -> None:\n    print(msg)\n"
+    },
+    "expected_files_to_touch": ["src/billing/pricing.py"],
+    "expected_files_to_read": ["src/billing/pricing.py"],
+    "forbidden_files": ["src/auth/login.py"]
+  },
+  {
+    "id": "planner_ts_navbar_cta",
+    "description": "Next.js/TSX UI feature: add a responsive CTA button to Navbar component",
+    "ticket": "Add a 'Book a Demo' button with responsive mobile styling and aria-label to the Navbar component in our Next.js frontend.",
+    "repo_files": {
+      "src/components/Navbar.tsx": "import React from 'react';\nexport function Navbar() {\n  return <nav className='flex items-center justify-between p-4'><span>Acme</span></nav>;\n}\n",
+      "src/components/Footer.tsx": "import React from 'react';\nexport function Footer() {\n  return <footer className='p-4 text-sm'>© Acme</footer>;\n}\n",
+      "src/lib/api.ts": "export async function fetchHealth() {\n  return { ok: true };\n}\n"
+    },
+    "expected_files_to_touch": ["src/components/Navbar.tsx"],
+    "expected_files_to_read": ["src/components/Navbar.tsx"],
+    "forbidden_files": ["src/lib/api.ts"]
+  },
+  {
+    "id": "planner_py_multifile_auth",
+    "description": "Multi-file Python feature: add token expiry validation across token helper and middleware",
+    "ticket": "Update JWT authentication so verify_token checks token expiration timestamps and auth_middleware returns HTTP 401 when an expired token is received.",
+    "repo_files": {
+      "app/security/tokens.py": "def create_token(user_id: str) -> str:\n    return f'tok_{user_id}'\n\ndef verify_token(token: str) -> bool:\n    return token.startswith('tok_')\n",
+      "app/middleware/auth_middleware.py": "from app.security.tokens import verify_token\n\ndef handle_request(headers: dict) -> int:\n    token = headers.get('Authorization', '')\n    if not verify_token(token):\n        return 403\n    return 200\n",
+      "app/models/product.py": "class Product:\n    def __init__(self, sku: str):\n        self.sku = sku\n"
+    },
+    "expected_files_to_touch": ["app/security/tokens.py", "app/middleware/auth_middleware.py"],
+    "expected_files_to_read": ["app/security/tokens.py", "app/middleware/auth_middleware.py"],
+    "forbidden_files": ["app/models/product.py"]
+  },
+  {
+    "id": "planner_go_health_handler",
+    "description": "Go HTTP service: add /readyz readiness endpoint in handlers/health.go",
+    "ticket": "Add a ReadyHandler function in the Go health handler that checks DB readiness and returns 200 OK JSON {\"status\": \"ready\"}.",
+    "repo_files": {
+      "internal/handlers/health.go": "package handlers\n\nimport \"net/http\"\n\nfunc HealthHandler(w http.ResponseWriter, r *http.Request) {\n\tw.WriteHeader(http.StatusOK)\n}\n",
+      "internal/store/users.go": "package store\n\ntype UserStore struct{}\n\nfunc (s *UserStore) GetByID(id string) string {\n\treturn id\n}\n"
+    },
+    "expected_files_to_touch": ["internal/handlers/health.go"],
+    "expected_files_to_read": ["internal/handlers/health.go"],
+    "forbidden_files": ["internal/store/users.go"]
+  },
+  {
+    "id": "planner_py_csv_exporter",
+    "description": "Python reporting module: fix CSV escaping in exporters/csv_exporter.py",
+    "ticket": "Fix export_rows in csv_exporter.py so fields containing commas or quotes are properly escaped using Python's csv module instead of string join.",
+    "repo_files": {
+      "reports/exporters/csv_exporter.py": "def export_rows(rows: list[list[str]]) -> str:\n    return '\\n'.join(','.join(row) for row in rows)\n",
+      "reports/exporters/pdf_exporter.py": "def export_pdf(title: str) -> bytes:\n    return title.encode('utf-8')\n"
+    },
+    "expected_files_to_touch": ["reports/exporters/csv_exporter.py"],
+    "expected_files_to_read": ["reports/exporters/csv_exporter.py"],
+    "forbidden_files": ["reports/exporters/pdf_exporter.py"]
+  }
+]

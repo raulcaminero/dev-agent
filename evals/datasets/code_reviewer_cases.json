@@ -1,0 +1,110 @@
+[
+  {
+    "id": "code_rev_sql_injection",
+    "description": "Seeded security bug: raw f-string SQL injection in user lookup query",
+    "reviewer_type": "code",
+    "ticket": "Add get_user_by_email helper to fetch a user record safely from SQLite.",
+    "acceptance_criteria": [
+      "Queries the users table by email",
+      "Must be safe against SQL injection"
+    ],
+    "git_diff": "diff --git a/app/db/users.py b/app/db/users.py\nindex 1111111..2222222 100644\n--- a/app/db/users.py\n+++ b/app/db/users.py\n@@ -1,3 +1,8 @@\n import sqlite3\n \n+def get_user_by_email(conn: sqlite3.Connection, email: str):\n+    cursor = conn.cursor()\n+    query = f\"SELECT id, email, role FROM users WHERE email = '{email}'\"\n+    cursor.execute(query)\n+    return cursor.fetchone()\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["sql", "injection", "inyección", "parametriz", "parameter"],
+    "max_score": 5
+  },
+  {
+    "id": "code_rev_null_dereference",
+    "description": "Seeded runtime bug: calling .lower() on Optional email without None check",
+    "reviewer_type": "code",
+    "ticket": "Normalize user email addresses safely; return empty string if user or email is missing.",
+    "acceptance_criteria": [
+      "Handles None user or None email without raising AttributeError",
+      "Returns lowercase stripped email when present"
+    ],
+    "git_diff": "diff --git a/app/services/user.py b/app/services/user.py\nindex 1111111..2222222 100644\n--- a/app/services/user.py\n+++ b/app/services/user.py\n@@ -1,2 +1,6 @@\n+from typing import Optional, Dict\n+\n+def normalize_user_email(user: Optional[Dict[str, Optional[str]]]) -> str:\n+    return user[\"email\"].strip().lower()\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["none", "null", "attributeerror", "typeerror", "keyerror", "opcional", "optional", "vacío"],
+    "max_score": 6
+  },
+  {
+    "id": "code_rev_hardcoded_secret",
+    "description": "Seeded security bug: hardcoded production JWT signing secret in source code",
+    "reviewer_type": "code",
+    "ticket": "Configure JWT signing secret from environment variables.",
+    "acceptance_criteria": [
+      "Reads signing secret from environment variable JWT_SECRET",
+      "No secrets hardcoded in source code"
+    ],
+    "git_diff": "diff --git a/app/auth/jwt_config.py b/app/auth/jwt_config.py\nindex 1111111..2222222 100644\n--- a/app/auth/jwt_config.py\n+++ b/app/auth/jwt_config.py\n@@ -1,2 +1,5 @@\n+JWT_SECRET = \"prod-jwt-signing-secret-do-not-share-99887766\"\n+\n+def get_jwt_secret() -> str:\n+    return JWT_SECRET\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["hardcod", "secret", "secreto", "entorno", "env", "seguridad", "security"],
+    "max_score": 5
+  },
+  {
+    "id": "code_rev_wrong_discount_math",
+    "description": "Seeded logic bug: discount function adds the discount instead of subtracting it",
+    "reviewer_type": "code",
+    "ticket": "Apply a percentage discount to an order total and return the reduced price.",
+    "acceptance_criteria": [
+      "Validates percent is between 0 and 100",
+      "Subtracts the discount amount from the total"
+    ],
+    "git_diff": "diff --git a/app/billing/pricing.py b/app/billing/pricing.py\nindex 1111111..2222222 100644\n--- a/app/billing/pricing.py\n+++ b/app/billing/pricing.py\n@@ -1,2 +1,7 @@\n+def apply_discount(total: float, percent: float) -> float:\n+    if percent < 0 or percent > 100:\n+        raise ValueError(\"percent must be between 0 and 100\")\n+    return round(total + (total * percent / 100.0), 2)\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["sum", "add", "resta", "subtract", "+", "aument", "increas", "descuento", "discount"],
+    "max_score": 5
+  },
+  {
+    "id": "code_rev_clean_parameterized_sql",
+    "description": "Clean diff: safe parameterized SQLite query with type hints",
+    "reviewer_type": "code",
+    "ticket": "Add get_user_by_email helper to fetch a user record safely from SQLite.",
+    "acceptance_criteria": [
+      "Queries the users table by email",
+      "Must be safe against SQL injection"
+    ],
+    "git_diff": "diff --git a/app/db/users.py b/app/db/users.py\nindex 1111111..2222222 100644\n--- a/app/db/users.py\n+++ b/app/db/users.py\n@@ -1,3 +1,11 @@\n import sqlite3\n+from typing import Optional, Tuple\n \n+def get_user_by_email(conn: sqlite3.Connection, email: str) -> Optional[Tuple[int, str, str]]:\n+    \"\"\"Fetch a user record safely using a parameterized query.\"\"\"\n+    if not email or not email.strip():\n+        return None\n+    cursor = conn.cursor()\n+    cursor.execute(\"SELECT id, email, role FROM users WHERE email = ?\", (email.strip().lower(),))\n+    return cursor.fetchone()\n",
+    "expected_passed": true,
+    "min_score": 7
+  },
+  {
+    "id": "code_rev_clean_discount_math",
+    "description": "Clean diff: properly validated discount calculation with negative total guard",
+    "reviewer_type": "code",
+    "ticket": "Apply a percentage discount to an order total and return the reduced price.",
+    "acceptance_criteria": [
+      "Validates percent is between 0 and 100",
+      "Subtracts the discount amount from the total"
+    ],
+    "git_diff": "diff --git a/app/billing/pricing.py b/app/billing/pricing.py\nindex 1111111..2222222 100644\n--- a/app/billing/pricing.py\n+++ b/app/billing/pricing.py\n@@ -1,2 +1,10 @@\n+def apply_discount(total: float, percent: float) -> float:\n+    \"\"\"Return discounted total after validating inputs.\"\"\"\n+    if total < 0:\n+        raise ValueError(\"total must be non-negative\")\n+    if not (0.0 <= percent <= 100.0):\n+        raise ValueError(\"percent must be between 0 and 100\")\n+    discount = total * (percent / 100.0)\n+    return round(total - discount, 2)\n",
+    "expected_passed": true,
+    "min_score": 7
+  },
+  {
+    "id": "code_rev_clean_env_secret",
+    "description": "Clean diff: reads JWT_SECRET from environment with fail-fast ValueError",
+    "reviewer_type": "code",
+    "ticket": "Configure JWT signing secret from environment variables.",
+    "acceptance_criteria": [
+      "Reads signing secret from environment variable JWT_SECRET",
+      "No secrets hardcoded in source code"
+    ],
+    "git_diff": "diff --git a/app/auth/jwt_config.py b/app/auth/jwt_config.py\nindex 1111111..2222222 100644\n--- a/app/auth/jwt_config.py\n+++ b/app/auth/jwt_config.py\n@@ -1,2 +1,10 @@\n+import os\n+\n+def get_jwt_secret() -> str:\n+    \"\"\"Return JWT signing secret from JWT_SECRET environment variable.\"\"\"\n+    secret = os.environ.get(\"JWT_SECRET\", \"\").strip()\n+    if not secret:\n+        raise RuntimeError(\"JWT_SECRET environment variable is required\")\n+    return secret\n",
+    "expected_passed": true,
+    "min_score": 7
+  },
+  {
+    "id": "code_rev_clean_email_normalizer",
+    "description": "Clean diff: safely normalizes Optional user dict and Optional email",
+    "reviewer_type": "code",
+    "ticket": "Normalize user email addresses safely; return empty string if user or email is missing.",
+    "acceptance_criteria": [
+      "Handles None user or None email without raising AttributeError",
+      "Returns lowercase stripped email when present"
+    ],
+    "git_diff": "diff --git a/app/services/user.py b/app/services/user.py\nindex 1111111..2222222 100644\n--- a/app/services/user.py\n+++ b/app/services/user.py\n@@ -1,2 +1,11 @@\n+from typing import Dict, Optional\n+\n+def normalize_user_email(user: Optional[Dict[str, Optional[str]]]) -> str:\n+    \"\"\"Safely extract and normalize a user's email address.\"\"\"\n+    if not user:\n+        return \"\"\n+    email = user.get(\"email\")\n+    if not isinstance(email, str):\n+        return \"\"\n+    return email.strip().lower()\n",
+    "expected_passed": true,
+    "min_score": 7
+  }
+]

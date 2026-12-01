@@ -30,3 +30,5 @@ build/
 .devagent_cache/
 .devagent/
 graphify-out/
+evals/results/*.json
+!evals/results/baseline*.json

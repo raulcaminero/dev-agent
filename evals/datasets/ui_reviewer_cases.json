@@ -1,0 +1,82 @@
+[
+  {
+    "id": "ui_rev_missing_aria_label",
+    "description": "Seeded a11y bug: icon-only close button uses clickable div with no aria-label or keyboard focus",
+    "reviewer_type": "ui",
+    "ticket": "Add an accessible icon-only close button to the notification banner.",
+    "acceptance_criteria": [
+      "Uses semantic button element with aria-label",
+      "Has keyboard focus ring and hover state"
+    ],
+    "git_diff": "diff --git a/src/components/Banner.tsx b/src/components/Banner.tsx\nindex 1111111..2222222 100644\n--- a/src/components/Banner.tsx\n+++ b/src/components/Banner.tsx\n@@ -1,3 +1,10 @@\n+import React from 'react';\n+\n+export function CloseBanner({ onClose }: { onClose: () => void }) {\n+  return (\n+    <div className=\"bg-blue-500 text-white p-2 flex justify-between\">\n+      <span>Notice</span>\n+      <div onClick={onClose}>X</div>\n+    </div>\n+  );\n+}\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["aria", "button", "botón", "accesib", "a11y", "focus", "teclado", "keyboard"],
+    "max_score": 6
+  },
+  {
+    "id": "ui_rev_non_responsive_modal",
+    "description": "Seeded responsive bug: fixed 900px width modal overflows mobile viewports",
+    "reviewer_type": "ui",
+    "ticket": "Create a responsive modal dialog that adapts cleanly from mobile to desktop screens.",
+    "acceptance_criteria": [
+      "Must be responsive on mobile, tablet, and desktop viewports",
+      "Proper accessible dialog attributes"
+    ],
+    "git_diff": "diff --git a/src/components/Modal.tsx b/src/components/Modal.tsx\nindex 1111111..2222222 100644\n--- a/src/components/Modal.tsx\n+++ b/src/components/Modal.tsx\n@@ -1,2 +1,12 @@\n+import React from 'react';\n+\n+export function Modal({ title, children }: { title: string; children: React.ReactNode }) {\n+  return (\n+    <div className=\"fixed inset-0 bg-black/50 flex items-center justify-center\">\n+      <div className=\"w-[900px] h-[700px] bg-white p-8\">\n+        <h2>{title}</h2>\n+        <div>{children}</div>\n+      </div>\n+    </div>\n+  );\n+}\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["responsive", "móvil", "mobile", "900px", "overflow", "ancho", "width", "max-w"],
+    "max_score": 6
+  },
+  {
+    "id": "ui_rev_poor_contrast_and_states",
+    "description": "Seeded UX bug: low-contrast gray-on-white button with no hover/focus/disabled states",
+    "reviewer_type": "ui",
+    "ticket": "Build a primary submit button with clear contrast, focus ring, hover, and disabled states.",
+    "acceptance_criteria": [
+      "Strong color contrast",
+      "Supports hover, focus-visible, and disabled states"
+    ],
+    "git_diff": "diff --git a/src/components/SubmitButton.tsx b/src/components/SubmitButton.tsx\nindex 1111111..2222222 100644\n--- a/src/components/SubmitButton.tsx\n+++ b/src/components/SubmitButton.tsx\n@@ -1,2 +1,9 @@\n+import React from 'react';\n+\n+export function SubmitButton({ label }: { label: string }) {\n+  return (\n+    <button className=\"bg-white text-gray-200 px-2 py-1\">\n+      {label}\n+    </button>\n+  );\n+}\n",
+    "expected_passed": false,
+    "expected_issue_keywords": ["contrast", "hover", "focus", "disabled", "deshabilit", "estado"],
+    "max_score": 6
+  },
+  {
+    "id": "ui_rev_clean_accessible_button",
+    "description": "Clean diff: accessible primary button with hover, focus-visible, active, and disabled states",
+    "reviewer_type": "ui",
+    "ticket": "Build a primary submit button with clear contrast, focus ring, hover, and disabled states.",
+    "acceptance_criteria": [
+      "Strong color contrast",
+      "Supports hover, focus-visible, and disabled states"
+    ],
+    "git_diff": "diff --git a/src/components/SubmitButton.tsx b/src/components/SubmitButton.tsx\nindex 1111111..2222222 100644\n--- a/src/components/SubmitButton.tsx\n+++ b/src/components/SubmitButton.tsx\n@@ -1,2 +1,19 @@\n+import React from 'react';\n+\n+interface SubmitButtonProps {\n+  label: string;\n+  disabled?: boolean;\n+  onClick?: () => void;\n+}\n+\n+export function SubmitButton({ label, disabled = false, onClick }: SubmitButtonProps) {\n+  return (\n+    <button\n+      type=\"submit\"\n+      disabled={disabled}\n+      onClick={onClick}\n+      className=\"w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 active:bg-indigo-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50\"\n+    >\n+      {label}\n+    </button>\n+  );\n+}\n",
+    "expected_passed": true,
+    "min_score": 7
+  },
+  {
+    "id": "ui_rev_clean_responsive_modal",
+    "description": "Clean diff: responsive, accessible dialog modal with aria attributes and close button",
+    "reviewer_type": "ui",
+    "ticket": "Create a responsive modal dialog that adapts cleanly from mobile to desktop screens.",
+    "acceptance_criteria": [
+      "Must be responsive on mobile, tablet, and desktop viewports",
+      "Proper accessible dialog attributes"
+    ],
+    "git_diff": "diff --git a/src/components/Modal.tsx b/src/components/Modal.tsx\nindex 1111111..2222222 100644\n--- a/src/components/Modal.tsx\n+++ b/src/components/Modal.tsx\n@@ -1,2 +1,27 @@\n+import React from 'react';\n+\n+interface ModalProps {\n+  title: string;\n+  onClose: () => void;\n+  children: React.ReactNode;\n+}\n+\n+export function Modal({ title, onClose, children }: ModalProps) {\n+  return (\n+    <div\n+      role=\"dialog\"\n+      aria-modal=\"true\"\n+      aria-labelledby=\"modal-title\"\n+      className=\"fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4\"\n+    >\n+      <div className=\"w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white p-4 sm:p-6 shadow-xl\">\n+        <div className=\"flex items-center justify-between gap-4 border-b pb-3\">\n+          <h2 id=\"modal-title\" className=\"text-lg font-semibold text-gray-900\">{title}</h2>\n+          <button type=\"button\" onClick={onClose} aria-label=\"Close dialog\" className=\"rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500\">✕</button>\n+        </div>\n+        <div className=\"mt-4 text-gray-700\">{children}</div>\n+      </div>\n+    </div>\n+  );\n+}\n",
+    "expected_passed": true,
+    "min_score": 7
+  },
+  {
+    "id": "ui_rev_backend_fastpath_skip",
+    "description": "Fast-path check: backend-only Python diff skips LLM call and passes with score 10",
+    "reviewer_type": "ui",
+    "ticket": "Add tax calculation helper in Python backend.",
+    "acceptance_criteria": [
+      "Returns tax amount rounded to 2 decimals"
+    ],
+    "git_diff": "diff --git a/app/billing/tax.py b/app/billing/tax.py\nindex 1111111..2222222 100644\n--- a/app/billing/tax.py\n+++ b/app/billing/tax.py\n@@ -1,2 +1,4 @@\n+def calc_tax(amount: float) -> float:\n+    return round(amount * 0.18, 2)\n",
+    "expected_passed": true,
+    "min_score": 10
+  }
+]

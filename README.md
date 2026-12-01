@@ -123,6 +123,22 @@ devagent hook scan
 devagent hook uninstall
 ```
 
+### 7. Evaluaciones de Agentes (`devagent eval`)
+Mide la precisión real de `PlannerAgent` (File Recall/Precision/F1) y la calibración de `CodeReviewer` / `UIReviewer` (Bug Catch Rate y False Positive Rate) sobre datasets dorados en `evals/datasets/`:
+```bash
+# Listar todos los casos de evaluación disponibles:
+devagent eval list
+
+# Ejecutar la suite completa de componentes (Planner + CodeReviewer + UIReviewer):
+devagent eval run --suite component --max-cost 1.0
+
+# Ejecutar solo una suite o probar otro modelo:
+devagent eval run --suite code_reviewer --tier2-model gpt-4o-mini
+
+# Comparar dos reportes para detectar regresiones o mejoras:
+devagent eval compare evals/results/baseline.json evals/results/latest.json
+```
+
 ---
 
 ## 🐳 Ejecución con Docker

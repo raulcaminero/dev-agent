@@ -20,6 +20,7 @@ from devagent.config import DevAgentConfig
 from devagent.core.loop_engine import LoopEngine
 from devagent.core.codegraph import CodeGraph
 from devagent.core.hooks import HookManager
+from devagent.evals.runner import EvalRunner, compare_reports, render_comparison, render_report
 from devagent.skills.loader import SkillManager
 from devagent.integrations.jira_client import TicketResolver
 
@@ -251,6 +252,92 @@ def hook_scan(
         raise typer.Exit(code=1)
 
     console.print("[bold green]✔ Todos los chequeos de pre-commit pasaron exitosamente (sin secretos ni errores de sintaxis).[/bold green]")
+
+
+eval_app = typer.Typer(
+    help="Ejecuta y compara evaluaciones (evals) de precisión, calidad y coste de los agentes.",
+    no_args_is_help=True,
+)
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.command("list")
+def eval_list(
+    evals_dir: Optional[str] = typer.Option(None, "--evals-dir", help="Ruta opcional a la carpeta evals/"),
+):
+    """Lista todos los casos de evaluación disponibles en los datasets."""
+    runner = EvalRunner(evals_dir=Path(evals_dir) if evals_dir else None)
+    cases = runner.list_all_cases()
+    if not cases:
+        console.print("[yellow]No se encontraron datasets en evals/datasets/.[/yellow]")
+        return
+
+    table = Table(title=f"Datasets de Evaluación Disponibles ({len(cases)} casos)")
+    table.add_column("Suite", style="magenta")
+    table.add_column("Case ID", style="cyan")
+    table.add_column("Descripción", style="white")
+    for suite_name, case_id, desc in cases:
+        table.add_row(suite_name, case_id, desc)
+    console.print(table)
+
+
+@eval_app.command("run")
+def eval_run(
+    suite: str = typer.Option(
+        "component",
+        "--suite",
+        "-s",
+        help="Suite a ejecutar: component (todas), planner, code_reviewer o ui_reviewer",
+    ),
+    case: Optional[str] = typer.Option(None, "--case", "-k", help="Filtro por subcadena del Case ID o descripción"),
+    tier1_model: Optional[str] = typer.Option(None, "--tier1-model", help="Sobrescribir modelo Tier 1 (Planner)"),
+    tier2_model: Optional[str] = typer.Option(None, "--tier2-model", help="Sobrescribir modelo Tier 2 (Reviewers)"),
+    max_cost: float = typer.Option(1.0, "--max-cost", help="Presupuesto máximo en USD para toda la corrida"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Ruta personalizada para guardar el JSON del reporte"),
+    no_save: bool = typer.Option(False, "--no-save", help="No guardar reporte en disco"),
+    evals_dir: Optional[str] = typer.Option(None, "--evals-dir", help="Ruta opcional a la carpeta evals/"),
+):
+    """Ejecuta la suite de evaluaciones contra los agentes reales y genera el scorecard."""
+    runner = EvalRunner(
+        evals_dir=Path(evals_dir) if evals_dir else None,
+        tier1_model=tier1_model,
+        tier2_model=tier2_model,
+        max_cost_usd=max_cost,
+    )
+    try:
+        report, saved_path = asyncio.run(
+            runner.run(
+                suite=suite,
+                case_filter=case,
+                save_report=not no_save,
+                output_path=Path(output) if output else None,
+            )
+        )
+    except ValueError as e:
+        console.print(f"[bold red]Error:[/bold red] {e}")
+        raise typer.Exit(code=1)
+
+    render_report(report, saved_path=saved_path)
+    if report.total_cases > 0 and report.passed_cases < report.total_cases:
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("compare")
+def eval_compare(
+    baseline: str = typer.Argument(..., help="Ruta al JSON del reporte baseline"),
+    current: str = typer.Argument(..., help="Ruta al JSON del reporte actual"),
+):
+    """Compara dos reportes de evaluación para detectar regresiones o mejoras."""
+    base_path = Path(baseline)
+    curr_path = Path(current)
+    if not base_path.exists() or not curr_path.exists():
+        console.print("[bold red]Error:[/bold red] Ambos archivos de reporte JSON deben existir.")
+        raise typer.Exit(code=1)
+
+    summary = compare_reports(base_path, curr_path)
+    render_comparison(summary)
+    if summary.regressions:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":
