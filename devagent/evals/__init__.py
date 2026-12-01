@@ -12,7 +12,7 @@ from devagent.evals.graders import (
     grade_e2e_result,
     compute_suite_summary,
 )
-from devagent.evals.runner import EvalRunner, compare_reports
+from devagent.evals.runner import EvalRunner, compare_reports, render_markdown_summary
 
 __all__ = [
     "PlannerEvalCase",
@@ -27,4 +27,5 @@ __all__ = [
     "compute_suite_summary",
     "EvalRunner",
     "compare_reports",
+    "render_markdown_summary",
 ]

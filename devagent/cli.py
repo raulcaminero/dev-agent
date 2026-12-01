@@ -20,7 +20,13 @@ from devagent.config import DevAgentConfig
 from devagent.core.loop_engine import LoopEngine
 from devagent.core.codegraph import CodeGraph
 from devagent.core.hooks import HookManager
-from devagent.evals.runner import EvalRunner, compare_reports, render_comparison, render_report
+from devagent.evals.runner import (
+    EvalRunner,
+    compare_reports,
+    render_comparison,
+    render_markdown_summary,
+    render_report,
+)
 from devagent.skills.loader import SkillManager
 from devagent.integrations.jira_client import TicketResolver
 
@@ -294,6 +300,11 @@ def eval_run(
     tier2_model: Optional[str] = typer.Option(None, "--tier2-model", help="Sobrescribir modelo Tier 2 (Reviewers)"),
     max_cost: float = typer.Option(1.0, "--max-cost", help="Presupuesto máximo en USD para toda la corrida"),
     output: Optional[str] = typer.Option(None, "--output", "-o", help="Ruta personalizada para guardar el JSON del reporte"),
+    markdown_summary: Optional[str] = typer.Option(
+        None,
+        "--markdown-summary",
+        help="Ruta para escribir el scorecard en Markdown (ej: $GITHUB_STEP_SUMMARY)",
+    ),
     no_save: bool = typer.Option(False, "--no-save", help="No guardar reporte en disco"),
     evals_dir: Optional[str] = typer.Option(None, "--evals-dir", help="Ruta opcional a la carpeta evals/"),
 ):
@@ -318,6 +329,11 @@ def eval_run(
         raise typer.Exit(code=1)
 
     render_report(report, saved_path=saved_path)
+    if markdown_summary:
+        md_path = Path(markdown_summary)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(md_path, "a", encoding="utf-8") as mf:
+            mf.write(render_markdown_summary(report) + "\n")
     if report.total_cases > 0 and report.passed_cases < report.total_cases:
         raise typer.Exit(code=1)
 

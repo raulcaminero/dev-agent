@@ -174,7 +174,8 @@ docker compose run --rm devagent history
 
 ## 🧪 Tests y CI (GitHub Actions)
 
-El repositorio incluye un flujo de CI en [`.github/workflows/ci.yml`](.github/workflows/ci.yml) que ejecuta la suite de pruebas en Python 3.10, 3.11 y 3.12 en cada push o PR hacia `main` y `develop`.
+* **Tests Unitarios ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**: Se ejecuta automáticamente en Python 3.10, 3.11 y 3.12 en cada push o PR hacia `main` y `develop`.
+* **Agent Evals bajo demanda ([`.github/workflows/evals.yml`](.github/workflows/evals.yml))**: Flujo manual (`workflow_dispatch`, nunca consume API en pushes regulares) que permite elegir suite (`component`, `e2e`, `all`), sobrescribir modelos, fijar presupuesto máximo (`max_cost`), publicar el scorecard en Markdown en el Step Summary de GitHub y descargar el JSON como artefacto.
 
 Para ejecutar los tests localmente:
 ```bash

@@ -1,0 +1,99 @@
+name: Agent Evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Eval suite to run"
+        required: true
+        default: "component"
+        type: choice
+        options:
+          - component
+          - planner
+          - code_reviewer
+          - ui_reviewer
+          - e2e
+          - all
+      case_filter:
+        description: "Optional substring filter for Case ID"
+        required: false
+        default: ""
+        type: string
+      tier1_model:
+        description: "Optional Tier 1 model override (e.g. gemini/gemini-1.5-pro, claude-3-5-sonnet)"
+        required: false
+        default: ""
+        type: string
+      tier2_model:
+        description: "Optional Tier 2 model override (e.g. gemini/gemini-1.5-flash, gpt-4o-mini)"
+        required: false
+        default: ""
+        type: string
+      max_cost:
+        description: "Maximum budget cap in USD"
+        required: true
+        default: "1.0"
+        type: string
+
+jobs:
+  evals:
+    name: Run Evals (${{ inputs.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      EVAL_SUITE: ${{ inputs.suite }}
+      EVAL_CASE_FILTER: ${{ inputs.case_filter }}
+      EVAL_TIER1_MODEL: ${{ inputs.tier1_model }}
+      EVAL_TIER2_MODEL: ${{ inputs.tier2_model }}
+      EVAL_MAX_COST: ${{ inputs.max_cost }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify at least one LLM API key secret is configured
+        run: |
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$OPENAI_API_KEY" ]; then
+            echo "::error::No LLM API key found. Add GEMINI_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run DevAgent Evals
+        run: |
+          ARGS=(--suite "$EVAL_SUITE" --max-cost "$EVAL_MAX_COST" --output "evals/results/eval_report.json" --markdown-summary "$GITHUB_STEP_SUMMARY")
+          if [ -n "$EVAL_CASE_FILTER" ]; then
+            ARGS+=(--case "$EVAL_CASE_FILTER")
+          fi
+          if [ -n "$EVAL_TIER1_MODEL" ]; then
+            ARGS+=(--tier1-model "$EVAL_TIER1_MODEL")
+          fi
+          if [ -n "$EVAL_TIER2_MODEL" ]; then
+            ARGS+=(--tier2-model "$EVAL_TIER2_MODEL")
+          fi
+          devagent eval run "${ARGS[@]}"
+
+      - name: Upload Eval Scorecard JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: devagent-eval-report-${{ inputs.suite }}-${{ github.run_number }}
+          path: evals/results/eval_report.json
+          if-no-files-found: ignore
+          retention-days: 30

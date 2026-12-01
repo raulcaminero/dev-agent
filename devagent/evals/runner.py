@@ -483,6 +483,45 @@ def render_report(report: EvalReport, saved_path: Optional[Path] = None) -> None
         console.print(f"[dim]Report saved to: {saved_path}[/dim]")
 
 
+def render_markdown_summary(report: EvalReport) -> str:
+    """Render an EvalReport as GitHub-Flavored Markdown (ideal for $GITHUB_STEP_SUMMARY)."""
+    lines = [
+        f"## 🧪 DevAgent Eval Scorecard (`{report.suite}`)",
+        "",
+        f"- **Pass Rate:** `{report.passed_cases}/{report.total_cases}` (**{report.pass_rate * 100:.1f}%**)",
+        f"- **Average Score:** `{report.avg_score:.2f}`",
+        f"- **Total Tokens:** `{report.total_tokens}`",
+        f"- **Total Cost:** `${report.total_cost_usd:.4f} USD`",
+        f"- **Total Latency:** `{report.total_latency_sec:.1f}s`",
+    ]
+    if report.model_overrides:
+        overrides_str = ", ".join(f"{k}={v}" for k, v in report.model_overrides.items())
+        lines.append(f"- **Model Overrides:** `{overrides_str}`")
+
+    if report.summary_metrics:
+        lines.extend(["", "### Aggregate Metrics", ""])
+        for k, v in report.summary_metrics.items():
+            lines.append(f"- **{k}:** `{v}`")
+
+    lines.extend([
+        "",
+        "### Case Results",
+        "",
+        "| Suite | Case ID | Status | Score | Tokens | Cost | Latency | Details |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
+    ])
+    for r in report.results:
+        status_icon = "✅ PASS" if r.passed else "❌ FAIL"
+        safe_details = r.details.replace("|", "\\|").replace("\n", " ")[:120]
+        lines.append(
+            f"| `{r.suite}` | `{r.case_id}` | {status_icon} | {r.score:.2f} | "
+            f"{r.tokens} | `${r.cost_usd:.4f}` | {r.latency_sec:.1f}s | {safe_details} |"
+        )
+
+    lines.append("")
+    return "\n".join(lines)
+
+
 def compare_reports(baseline_path: Path, current_path: Path) -> ComparisonSummary:
     """Compare two saved EvalReport JSON files to detect regressions or improvements."""
     base = EvalReport.model_validate_json(Path(baseline_path).read_text(encoding="utf-8"))

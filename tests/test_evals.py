@@ -19,7 +19,7 @@ from devagent.evals.graders import (
     grade_planner_output,
     grade_reviewer_output,
 )
-from devagent.evals.runner import EvalRunner, compare_reports
+from devagent.evals.runner import EvalRunner, compare_reports, render_markdown_summary
 
 
 def test_golden_datasets_load_and_validate():
@@ -391,4 +391,67 @@ def test_eval_runner_e2e_sandbox_with_mocked_loop(tmp_path: Path):
     assert report.results[0].score == 1.0
     assert report.summary_metrics["e2e_resolved_rate_pass_at_1"] == 1.0
     assert saved_path is not None and saved_path.exists()
+
+
+def test_render_markdown_summary_and_workflow_yaml():
+    import yaml
+
+    report = EvalReport(
+        timestamp="2026-12-01T12:00:00",
+        suite="component",
+        model_overrides={"tier1": "gemini/gemini-1.5-pro"},
+        total_cases=2,
+        passed_cases=1,
+        pass_rate=0.5,
+        avg_score=0.5,
+        summary_metrics={"code_reviewer_bug_catch_rate": 0.5},
+        total_tokens=400,
+        total_cost_usd=0.0025,
+        total_latency_sec=1.4,
+        results=[
+            CaseEvalResult(
+                case_id="case_pass",
+                suite="code_reviewer",
+                passed=True,
+                score=1.0,
+                details="Class=TP | caught bug",
+                tokens=200,
+                cost_usd=0.0012,
+                latency_sec=0.7,
+            ),
+            CaseEvalResult(
+                case_id="case_fail",
+                suite="code_reviewer",
+                passed=False,
+                score=0.0,
+                details="Class=FN | missed bug",
+                tokens=200,
+                cost_usd=0.0013,
+                latency_sec=0.7,
+            ),
+        ],
+    )
+
+    md = render_markdown_summary(report)
+    assert "## 🧪 DevAgent Eval Scorecard (`component`)" in md
+    assert "**50.0%**" in md
+    assert "`$0.0025 USD`" in md
+    assert "✅ PASS" in md
+    assert "❌ FAIL" in md
+    assert "`case_pass`" in md
+    assert "code_reviewer_bug_catch_rate" in md
+
+    # Validate .github/workflows/evals.yml parses cleanly and is opt-in workflow_dispatch only
+    wf_path = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "evals.yml"
+    assert wf_path.exists()
+    wf_data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    # PyYAML parses unquoted "on" key as boolean True in YAML 1.1
+    triggers = wf_data.get("on") or wf_data.get(True)
+    assert "workflow_dispatch" in triggers
+    assert "push" not in triggers
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert "suite" in inputs
+    assert "e2e" in inputs["suite"]["options"]
+    assert "max_cost" in inputs
+
 
